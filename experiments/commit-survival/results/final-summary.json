@@ -1,0 +1,872 @@
+{
+  "environment_reruns": {
+    "dev": 0,
+    "ouedraogo": 0,
+    "ktester": 0,
+    "testpilot": 0
+  },
+  "environment_rerun_unit": "method attempts; derived groups inherit their source observations",
+  "status": "completed",
+  "finished": "2026-12-26T22:31:35.378270+00:00",
+  "denominators": {
+    "dev": 815,
+    "ouedraogo": 3339,
+    "ktester": 3791,
+    "testpilot": 2243
+  },
+  "final_survivors": {
+    "dev": 810,
+    "ouedraogo": 1278,
+    "ktester": 3310,
+    "testpilot": 848
+  },
+  "model_rounds": {
+    "ouedraogo": {
+      "config_hash": "5817e55d24695fe97de0ecd1038445e4bd7a94e1b4dd2d29f213bc795b2048f7",
+      "rounds": [
+        {
+          "round": 1,
+          "directory": "round1",
+          "funnel": {
+            "files": 245,
+            "files_with_tests": 241,
+            "tests": 3339,
+            "kept": 3339,
+            "uncountable": [
+              "round1/sources/lib.ed25519/CoT/ed25519.test.js",
+              "round1/sources/lib.forge/GToT/forge.test.js",
+              "round1/sources/lib.http/CoT/http.test.js",
+              "round1/sources/lib.index/CoT/index.test.js"
+            ]
+          },
+          "model_calls": 245
+        }
+      ],
+      "stopped": "max-rounds"
+    },
+    "ktester": {
+      "config_hash": "29f430315f4c8a6d507ff86c70a41694183d1ac5d30568e335c7bb20ff9f447f",
+      "rounds": [
+        {
+          "round": 1,
+          "directory": "round1",
+          "funnel": {
+            "files": 387,
+            "files_with_tests": 387,
+            "tests": 3791,
+            "kept": 3791,
+            "uncountable": []
+          },
+          "model_calls": 2736
+        }
+      ],
+      "stopped": "max-rounds"
+    },
+    "testpilot": {
+      "config_hash": "b3628da8a4337aaea5b9b63849eb351a712569b4fa0d556d82f179aacae4aa67",
+      "rounds": [
+        {
+          "round": 1,
+          "directory": "round1",
+          "funnel": {
+            "files": 2426,
+            "files_with_tests": 2243,
+            "tests": 2243,
+            "kept": 2243,
+            "uncountable": [
+              "round1/sources/part-01-test_14.js",
+              "round1/sources/part-01-test_16.js",
+              "round1/sources/part-01-test_205.js",
+              "round1/sources/part-01-test_225.js",
+              "round1/sources/part-01-test_226.js",
+              "round1/sources/part-01-test_228.js",
+              "round1/sources/part-01-test_230.js",
+              "round1/sources/part-01-test_275.js",
+              "round1/sources/part-01-test_277.js",
+              "round1/sources/part-01-test_472.js",
+              "round1/sources/part-01-test_474.js",
+              "round1/sources/part-01-test_488.js",
+              "round1/sources/part-01-test_490.js",
+              "round1/sources/part-01-test_492.js",
+              "round1/sources/part-01-test_493.js",
+              "round1/sources/part-01-test_494.js",
+              "round1/sources/part-01-test_495.js",
+              "round1/sources/part-01-test_522.js",
+              "round1/sources/part-01-test_523.js",
+              "round1/sources/part-01-test_524.js",
+              "round1/sources/part-01-test_525.js",
+              "round1/sources/part-01-test_526.js",
+              "round1/sources/part-01-test_528.js",
+              "round1/sources/part-01-test_529.js",
+              "round1/sources/part-01-test_530.js",
+              "round1/sources/part-01-test_531.js",
+              "round1/sources/part-01-test_532.js",
+              "round1/sources/part-01-test_533.js",
+              "round1/sources/part-01-test_534.js",
+              "round1/sources/part-01-test_539.js",
+              "round1/sources/part-01-test_554.js",
+              "round1/sources/part-01-test_556.js",
+              "round1/sources/part-01-test_557.js",
+              "round1/sources/part-01-test_559.js",
+              "round1/sources/part-01-test_560.js",
+              "round1/sources/part-01-test_561.js",
+              "round1/sources/part-01-test_562.js",
+              "round1/sources/part-01-test_563.js",
+              "round1/sources/part-01-test_564.js",
+              "round1/sources/part-01-test_565.js",
+              "round1/sources/part-01-test_568.js",
+              "round1/sources/part-01-test_580.js",
+              "round1/sources/part-01-test_606.js",
+              "round1/sources/part-01-test_83.js",
+              "round1/sources/part-01-test_84.js",
+              "round1/sources/part-01-test_85.js",
+              "round1/sources/part-01-test_86.js",
+              "round1/sources/part-02-test_209.js",
+              "round1/sources/part-02-test_211.js",
+              "round1/sources/part-02-test_214.js",
+              "round1/sources/part-02-test_216.js",
+              "round1/sources/part-02-test_219.js",
+              "round1/sources/part-02-test_225.js",
+              "round1/sources/part-02-test_23.js",
+              "round1/sources/part-02-test_251.js",
+              "round1/sources/part-02-test_252.js",
+              "round1/sources/part-02-test_254.js",
+              "round1/sources/part-02-test_255.js",
+              "round1/sources/part-02-test_257.js",
+              "round1/sources/part-02-test_260.js",
+              "round1/sources/part-02-test_261.js",
+              "round1/sources/part-02-test_505.js",
+              "round1/sources/part-02-test_506.js",
+              "round1/sources/part-02-test_525.js",
+              "round1/sources/part-02-test_526.js",
+              "round1/sources/part-02-test_527.js",
+              "round1/sources/part-02-test_528.js",
+              "round1/sources/part-02-test_529.js",
+              "round1/sources/part-02-test_530.js",
+              "round1/sources/part-02-test_531.js",
+              "round1/sources/part-02-test_533.js",
+              "round1/sources/part-02-test_535.js",
+              "round1/sources/part-02-test_537.js",
+              "round1/sources/part-02-test_538.js",
+              "round1/sources/part-02-test_539.js",
+              "round1/sources/part-02-test_541.js",
+              "round1/sources/part-02-test_542.js",
+              "round1/sources/part-03-test_159.js",
+              "round1/sources/part-03-test_160.js",
+              "round1/sources/part-03-test_164.js",
+              "round1/sources/part-03-test_226.js",
+              "round1/sources/part-03-test_228.js",
+              "round1/sources/part-03-test_229.js",
+              "round1/sources/part-03-test_231.js",
+              "round1/sources/part-03-test_498.js",
+              "round1/sources/part-03-test_502.js",
+              "round1/sources/part-03-test_503.js",
+              "round1/sources/part-03-test_504.js",
+              "round1/sources/part-03-test_505.js",
+              "round1/sources/part-03-test_507.js",
+              "round1/sources/part-03-test_508.js",
+              "round1/sources/part-03-test_509.js",
+              "round1/sources/part-03-test_510.js",
+              "round1/sources/part-03-test_511.js",
+              "round1/sources/part-03-test_512.js",
+              "round1/sources/part-03-test_565.js",
+              "round1/sources/part-03-test_567.js",
+              "round1/sources/part-03-test_568.js",
+              "round1/sources/part-03-test_571.js",
+              "round1/sources/part-03-test_572.js",
+              "round1/sources/part-03-test_573.js",
+              "round1/sources/part-03-test_574.js",
+              "round1/sources/part-03-test_575.js",
+              "round1/sources/part-03-test_576.js",
+              "round1/sources/part-03-test_577.js",
+              "round1/sources/part-03-test_578.js",
+              "round1/sources/part-03-test_580.js",
+              "round1/sources/part-03-test_581.js",
+              "round1/sources/part-03-test_582.js",
+              "round1/sources/part-03-test_583.js",
+              "round1/sources/part-03-test_584.js",
+              "round1/sources/part-03-test_79.js",
+              "round1/sources/part-03-test_83.js",
+              "round1/sources/part-03-test_84.js",
+              "round1/sources/part-04-test_210.js",
+              "round1/sources/part-04-test_211.js",
+              "round1/sources/part-04-test_213.js",
+              "round1/sources/part-04-test_214.js",
+              "round1/sources/part-04-test_215.js",
+              "round1/sources/part-04-test_217.js",
+              "round1/sources/part-04-test_219.js",
+              "round1/sources/part-04-test_220.js",
+              "round1/sources/part-04-test_221.js",
+              "round1/sources/part-04-test_222.js",
+              "round1/sources/part-04-test_225.js",
+              "round1/sources/part-04-test_226.js",
+              "round1/sources/part-04-test_227.js",
+              "round1/sources/part-04-test_228.js",
+              "round1/sources/part-04-test_229.js",
+              "round1/sources/part-04-test_231.js",
+              "round1/sources/part-04-test_232.js",
+              "round1/sources/part-04-test_234.js",
+              "round1/sources/part-04-test_236.js",
+              "round1/sources/part-04-test_237.js",
+              "round1/sources/part-04-test_241.js",
+              "round1/sources/part-04-test_242.js",
+              "round1/sources/part-04-test_428.js",
+              "round1/sources/part-04-test_429.js",
+              "round1/sources/part-04-test_516.js",
+              "round1/sources/part-04-test_517.js",
+              "round1/sources/part-04-test_519.js",
+              "round1/sources/part-04-test_523.js",
+              "round1/sources/part-04-test_526.js",
+              "round1/sources/part-04-test_527.js",
+              "round1/sources/part-04-test_528.js",
+              "round1/sources/part-04-test_529.js",
+              "round1/sources/part-04-test_530.js",
+              "round1/sources/part-04-test_531.js",
+              "round1/sources/part-04-test_532.js",
+              "round1/sources/part-04-test_533.js",
+              "round1/sources/part-04-test_534.js",
+              "round1/sources/part-04-test_535.js",
+              "round1/sources/part-04-test_536.js",
+              "round1/sources/part-04-test_537.js",
+              "round1/sources/part-04-test_538.js",
+              "round1/sources/part-04-test_539.js",
+              "round1/sources/part-04-test_540.js",
+              "round1/sources/part-04-test_541.js",
+              "round1/sources/part-04-test_557.js",
+              "round1/sources/part-04-test_559.js",
+              "round1/sources/part-04-test_560.js",
+              "round1/sources/part-04-test_561.js",
+              "round1/sources/part-04-test_562.js",
+              "round1/sources/part-04-test_563.js",
+              "round1/sources/part-04-test_564.js",
+              "round1/sources/part-04-test_568.js",
+              "round1/sources/part-04-test_569.js",
+              "round1/sources/part-04-test_570.js",
+              "round1/sources/part-04-test_571.js",
+              "round1/sources/part-04-test_572.js",
+              "round1/sources/part-04-test_573.js",
+              "round1/sources/part-04-test_575.js",
+              "round1/sources/part-04-test_576.js",
+              "round1/sources/part-04-test_577.js",
+              "round1/sources/part-04-test_578.js",
+              "round1/sources/part-04-test_579.js",
+              "round1/sources/part-04-test_580.js",
+              "round1/sources/part-04-test_581.js",
+              "round1/sources/part-04-test_583.js",
+              "round1/sources/part-04-test_587.js",
+              "round1/sources/part-04-test_588.js",
+              "round1/sources/part-04-test_68.js",
+              "round1/sources/part-04-test_72.js"
+            ]
+          },
+          "model_calls": 2283
+        }
+      ],
+      "stopped": "max-rounds"
+    }
+  },
+  "phase_seconds": {
+    "prepare": 99.351,
+    "scope": 6.118,
+    "generate": 3818.17,
+    "survive": 18537.468,
+    "cover": 362.912
+  },
+  "final_verification": {
+    "transition_identity": true,
+    "alive_within_denominator": true,
+    "never_failed_at_most_alive": true,
+    "never_failed_nonincreasing": true,
+    "raw_count_matches": true,
+    "missing_survival_records": 0,
+    "missing_coverage_records": 0
+  },
+  "survival_consistency": {
+    "transition_identity": true,
+    "alive_within_denominator": true,
+    "never_failed_at_most_alive": true,
+    "never_failed_nonincreasing": true,
+    "index_zero_from_anchor": true,
+    "raw_records": 444,
+    "expected_raw_records": 444,
+    "raw_count_matches": true,
+    "missing_records": [],
+    "build_fail_indices": [],
+    "measured_raw_records": 444,
+    "derived_raw_records": 0,
+    "expected_measured_raw_records": 444,
+    "expected_derived_raw_records": 0,
+    "skipped_indices": [
+      2,
+      4,
+      5,
+      6,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      23,
+      25,
+      26,
+      27,
+      30,
+      31,
+      50,
+      51,
+      54,
+      56,
+      59,
+      60,
+      61,
+      62,
+      64,
+      70,
+      73,
+      79,
+      81,
+      82,
+      84,
+      85,
+      87,
+      90
+    ]
+  },
+  "coverage_consistency": {
+    "coverage_indices": 69,
+    "production_changes": 61,
+    "identical_executable_line_sets": [
+      0,
+      1,
+      3,
+      8,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      24,
+      29,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      53,
+      55,
+      58,
+      63,
+      65,
+      66,
+      67,
+      68,
+      69,
+      72,
+      74,
+      75,
+      76,
+      77,
+      78,
+      80,
+      83,
+      86,
+      89,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110
+    ],
+    "missing": [],
+    "zero_executable_change_commits": 5,
+    "unavailable_commits": 0,
+    "totals": {
+      "all": {
+        "executable": 1042,
+        "dev": 470,
+        "ouedraogo": 502,
+        "ktester": 531,
+        "testpilot": 529
+      },
+      "scope": {
+        "executable": 1042,
+        "dev": 470,
+        "ouedraogo": 502,
+        "ktester": 531,
+        "testpilot": 529
+      },
+      "other": {
+        "executable": 0,
+        "dev": 0,
+        "ouedraogo": 0,
+        "ktester": 0,
+        "testpilot": 0
+      }
+    },
+    "totals_passing_only": {
+      "all": {
+        "dev": 469,
+        "ouedraogo": 476,
+        "ktester": 521,
+        "testpilot": 519
+      },
+      "scope": {
+        "dev": 469,
+        "ouedraogo": 476,
+        "ktester": 521,
+        "testpilot": 519
+      },
+      "other": {
+        "dev": 0,
+        "ouedraogo": 0,
+        "ktester": 0,
+        "testpilot": 0
+      }
+    },
+    "totals_broken_in_listed_commits": {
+      "all": {
+        "dev": 5,
+        "ouedraogo": 27,
+        "ktester": 127,
+        "testpilot": 20
+      },
+      "scope": {
+        "dev": 5,
+        "ouedraogo": 27,
+        "ktester": 127,
+        "testpilot": 20
+      },
+      "other": {
+        "dev": 0,
+        "ouedraogo": 0,
+        "ktester": 0,
+        "testpilot": 0
+      }
+    },
+    "baseline": {
+      "lib/aes.js": {
+        "executable": 188,
+        "dev": 173,
+        "ouedraogo": 185,
+        "ktester": 188,
+        "testpilot": 182
+      },
+      "lib/aesCipherSuites.js": {
+        "executable": 94,
+        "dev": 81,
+        "ouedraogo": 22,
+        "ktester": 31,
+        "testpilot": 31
+      },
+      "lib/asn1-validator.js": {
+        "executable": 5,
+        "dev": 5,
+        "ouedraogo": 5,
+        "ktester": 5,
+        "testpilot": 5
+      },
+      "lib/asn1.js": {
+        "executable": 545,
+        "dev": 404,
+        "ouedraogo": 457,
+        "ktester": 503,
+        "testpilot": 427
+      },
+      "lib/baseN.js": {
+        "executable": 79,
+        "dev": 73,
+        "ouedraogo": 79,
+        "ktester": 79,
+        "testpilot": 78
+      },
+      "lib/cipher.js": {
+        "executable": 76,
+        "dev": 70,
+        "ouedraogo": 69,
+        "ktester": 76,
+        "testpilot": 76
+      },
+      "lib/cipherModes.js": {
+        "executable": 457,
+        "dev": 439,
+        "ouedraogo": 398,
+        "ktester": 451,
+        "testpilot": 446
+      },
+      "lib/des.js": {
+        "executable": 174,
+        "dev": 167,
+        "ouedraogo": 171,
+        "ktester": 174,
+        "testpilot": 172
+      },
+      "lib/ed25519.js": {
+        "executable": 734,
+        "dev": 687,
+        "ouedraogo": 683,
+        "ktester": 726,
+        "testpilot": 706
+      },
+      "lib/forge.js": {
+        "executable": 1,
+        "dev": 1,
+        "ouedraogo": 1,
+        "ktester": 1,
+        "testpilot": 1
+      },
+      "lib/form.js": {
+        "executable": 53,
+        "dev": 0,
+        "ouedraogo": 0,
+        "ktester": 0,
+        "testpilot": 0
+      },
+      "lib/hmac.js": {
+        "executable": 59,
+        "dev": 54,
+        "ouedraogo": 59,
+        "ktester": 59,
+        "testpilot": 51
+      },
+      "lib/http.js": {
+        "executable": 499,
+        "dev": 0,
+        "ouedraogo": 359,
+        "ktester": 0,
+        "testpilot": 0
+      },
+      "lib/index.all.js": {
+        "executable": 7,
+        "dev": 0,
+        "ouedraogo": 0,
+        "ktester": 0,
+        "testpilot": 0
+      },
+      "lib/index.js": {
+        "executable": 26,
+        "dev": 26,
+        "ouedraogo": 26,
+        "ktester": 26,
+        "testpilot": 26
+      },
+      "lib/jsbn.js": {
+        "executable": 747,
+        "dev": 587,
+        "ouedraogo": 650,
+        "ktester": 701,
+        "testpilot": 696
+      },
+      "lib/kem.js": {
+        "executable": 43,
+        "dev": 43,
+        "ouedraogo": 43,
+        "ktester": 42,
+        "testpilot": 42
+      },
+      "lib/log.js": {
+        "executable": 90,
+        "dev": 50,
+        "ouedraogo": 78,
+        "ktester": 78,
+        "testpilot": 77
+      },
+      "lib/md.all.js": {
+        "executable": 5,
+        "dev": 5,
+        "ouedraogo": 5,
+        "ktester": 5,
+        "testpilot": 5
+      },
+      "lib/md.js": {
+        "executable": 3,
+        "dev": 3,
+        "ouedraogo": 3,
+        "ktester": 3,
+        "testpilot": 3
+      },
+      "lib/md5.js": {
+        "executable": 116,
+        "dev": 116,
+        "ouedraogo": 116,
+        "ktester": 116,
+        "testpilot": 116
+      },
+      "lib/mgf.js": {
+        "executable": 4,
+        "dev": 4,
+        "ouedraogo": 4,
+        "ktester": 4,
+        "testpilot": 4
+      },
+      "lib/mgf1.js": {
+        "executable": 17,
+        "dev": 17,
+        "ouedraogo": 17,
+        "ktester": 17,
+        "testpilot": 17
+      },
+      "lib/oids.js": {
+        "executable": 134,
+        "dev": 134,
+        "ouedraogo": 134,
+        "ktester": 134,
+        "testpilot": 134
+      },
+      "lib/pbe.js": {
+        "executable": 392,
+        "dev": 317,
+        "ouedraogo": 222,
+        "ktester": 327,
+        "testpilot": 283
+      },
+      "lib/pbkdf2.js": {
+        "executable": 83,
+        "dev": 72,
+        "ouedraogo": 77,
+        "ktester": 52,
+        "testpilot": 62
+      },
+      "lib/pem.js": {
+        "executable": 101,
+        "dev": 95,
+        "ouedraogo": 98,
+        "ktester": 90,
+        "testpilot": 83
+      },
+      "lib/pkcs1.js": {
+        "executable": 115,
+        "dev": 94,
+        "ouedraogo": 112,
+        "ktester": 114,
+        "testpilot": 92
+      },
+      "lib/pkcs12.js": {
+        "executable": 296,
+        "dev": 225,
+        "ouedraogo": 225,
+        "ktester": 218,
+        "testpilot": 201
+      },
+      "lib/pkcs7.js": {
+        "executable": 370,
+        "dev": 288,
+        "ouedraogo": 287,
+        "ktester": 291,
+        "testpilot": 280
+      },
+      "lib/pkcs7asn1.js": {
+        "executable": 15,
+        "dev": 15,
+        "ouedraogo": 15,
+        "ktester": 15,
+        "testpilot": 15
+      },
+      "lib/pki.js": {
+        "executable": 34,
+        "dev": 26,
+        "ouedraogo": 32,
+        "ktester": 32,
+        "testpilot": 32
+      },
+      "lib/prime.js": {
+        "executable": 106,
+        "dev": 57,
+        "ouedraogo": 72,
+        "ktester": 69,
+        "testpilot": 56
+      },
+      "lib/prime.worker.js": {
+        "executable": 70,
+        "dev": 0,
+        "ouedraogo": 0,
+        "ktester": 0,
+        "testpilot": 0
+      },
+      "lib/prng.js": {
+        "executable": 159,
+        "dev": 93,
+        "ouedraogo": 105,
+        "ktester": 119,
+        "testpilot": 111
+      },
+      "lib/pss.js": {
+        "executable": 90,
+        "dev": 81,
+        "ouedraogo": 90,
+        "ktester": 87,
+        "testpilot": 78
+      },
+      "lib/random.js": {
+        "executable": 76,
+        "dev": 55,
+        "ouedraogo": 55,
+        "ktester": 57,
+        "testpilot": 55
+      },
+      "lib/rc2.js": {
+        "executable": 115,
+        "dev": 112,
+        "ouedraogo": 115,
+        "ktester": 114,
+        "testpilot": 113
+      },
+      "lib/rsa.js": {
+        "executable": 521,
+        "dev": 408,
+        "ouedraogo": 406,
+        "ktester": 443,
+        "testpilot": 356
+      },
+      "lib/sha1.js": {
+        "executable": 147,
+        "dev": 147,
+        "ouedraogo": 147,
+        "ktester": 147,
+        "testpilot": 147
+      },
+      "lib/sha256.js": {
+        "executable": 116,
+        "dev": 116,
+        "ouedraogo": 116,
+        "ktester": 116,
+        "testpilot": 116
+      },
+      "lib/sha512.js": {
+        "executable": 220,
+        "dev": 219,
+        "ouedraogo": 220,
+        "ktester": 220,
+        "testpilot": 220
+      },
+      "lib/socket.js": {
+        "executable": 88,
+        "dev": 0,
+        "ouedraogo": 84,
+        "ktester": 0,
+        "testpilot": 0
+      },
+      "lib/ssh.js": {
+        "executable": 109,
+        "dev": 106,
+        "ouedraogo": 109,
+        "ktester": 109,
+        "testpilot": 109
+      },
+      "lib/tls.js": {
+        "executable": 1085,
+        "dev": 810,
+        "ouedraogo": 254,
+        "ktester": 372,
+        "testpilot": 348
+      },
+      "lib/tlssocket.js": {
+        "executable": 49,
+        "dev": 0,
+        "ouedraogo": 46,
+        "ktester": 0,
+        "testpilot": 0
+      },
+      "lib/util.js": {
+        "executable": 923,
+        "dev": 466,
+        "ouedraogo": 624,
+        "ktester": 837,
+        "testpilot": 727
+      },
+      "lib/x509.js": {
+        "executable": 1014,
+        "dev": 839,
+        "ouedraogo": 552,
+        "ktester": 824,
+        "testpilot": 750
+      },
+      "lib/xhr.js": {
+        "executable": 208,
+        "dev": 0,
+        "ouedraogo": 0,
+        "ktester": 0,
+        "testpilot": 0
+      }
+    }
+  },
+  "pushed": false,
+  "selection": "all",
+  "selection_totals": {
+    "dev": {
+      "executed": 60310,
+      "carried": 0
+    },
+    "ouedraogo": {
+      "executed": 247086,
+      "carried": 0
+    },
+    "ktester": {
+      "executed": 280534,
+      "carried": 0
+    },
+    "testpilot": {
+      "executed": 165982,
+      "carried": 0
+    }
+  },
+  "selection_anchor": {
+    "dev": {
+      "executed": 815,
+      "carried": 0
+    },
+    "ouedraogo": {
+      "executed": 3339,
+      "carried": 0
+    },
+    "ktester": {
+      "executed": 3791,
+      "carried": 0
+    },
+    "testpilot": {
+      "executed": 2243,
+      "carried": 0
+    }
+  },
+  "execution": "batch",
+  "coverage_scope": "production",
+  "ignored_settings": [
+    "survival.flaky_rerun",
+    "survival.environment_errors"
+  ],
+  "dev_unmapped_excluded": 0,
+  "notes": [
+    "Batch execution measures production line coverage. Flaky and environment reruns are ignored for batch measurements."
+  ]
+}

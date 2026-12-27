@@ -1,0 +1,1 @@
+It looks like the code snippet you want to fix didn’t come through in your message. Could you please repost the code (the part that’s causing the “Invalid syntax” error) so I can help you correct it?

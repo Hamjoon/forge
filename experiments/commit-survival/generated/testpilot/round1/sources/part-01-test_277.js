@@ -1,0 +1,1 @@
+It looks like the code snippet you wanted to fix didn’t come through in your message. Could you please repost the code that’s causing the “Invalid syntax” error? Once I have the actual code, I can help you correct the syntax and get the test passing.

@@ -1,0 +1,40 @@
+let mocha = require('mocha');
+let assert = require('assert');
+let node_forge = require('node-forge');
+describe('test node_forge', function() {
+    it('test node-forge.random.pools[4].update', function(done) {
+        try {
+            const pool = node_forge.random.pools[4];
+            // Verify the pool exists
+            assert(pool, 'Pool 4 should exist');
+
+            // Capture the original seed (may be undefined or empty)
+            const originalSeed = pool.seed || '';
+            const originalLength = originalSeed.length;
+
+            // Message to feed into the pool
+            const msg = 'abcd';
+            // Update the pool with the message using UTF-8 encoding
+            pool.update(msg, 'utf8');
+
+            // After update, the seed should be defined and changed
+            const newSeed = pool.seed;
+            assert(newSeed, 'Seed should be defined after update');
+
+            // Verify the seed length increased by the message byte length
+            const newLength = newSeed.length;
+            assert.strictEqual(
+                newLength,
+                originalLength + msg.length,
+                'Seed length should increase by the message length'
+            );
+
+            // Ensure the seed content actually changed
+            assert.notStrictEqual(newSeed, originalSeed, 'Seed should differ after update');
+
+            done();
+        } catch (e) {
+            done(e);
+        }
+    });
+});
