@@ -1,5 +1,5 @@
 # 12월 4주차 JavaScript 재실험(새 기준): forge (npm 패키지 node-forge, 암호화·TLS 라이브러리).
-# 기준(Gary 2026-12-25): 시점 t는 모델 지식 기준일(2024-06-01) 뒤 첫 릴리스, 커밋 범위는 production 코드를 바꾼 커밋 61개로 고정.
+# 기준(2026-12-25): 시점 t는 모델 지식 기준일(2024-06-01) 뒤 첫 릴리스, 커밋 범위는 production 코드를 바꾼 커밋 61개로 고정.
 # 범위: v1.3.2(235ad3e, 2025-11-25) 뒤 main first-parent 110커밋. 끝은 61번째 production 변경 커밋 ffe451c(2026-12-13).
 #       그 사이 lib 아래 JavaScript를 바꾼 커밋 61개, 평가 커밋(소스나 의존성 파일 변경) 74개, 릴리스 6개.
 # 대상: 시점 t의 lib 아래 소스 모듈 49개 전부(explicit). Dev: 개발자 테스트 전체(project).
@@ -105,7 +105,7 @@ generators:
     tool_repo: https://github.com/Hamjoon/testpilot2
     tool_commit: a65b33fcbbee434a30b75768b659b9e6358c6d19
     tool_branch: tool/testpilot2-runtime
-    # completions: 프롬프트마다 보내는 요청 수(Gary 2026-12-25: 세 프로젝트 중 forge만 1. 대상 함수가 497개라 5로 하면 테스트가 Dev의 약 47배가 된다. 나머지 두 프로젝트는 논문 설정의 5). 저자 공개 도구는 1개만 받는다.
+    # completions: 프롬프트마다 보내는 요청 수(2026-12-25: 세 프로젝트 중 forge만 1. 대상 함수가 497개라 5로 하면 테스트가 Dev의 약 47배가 된다. 나머지 두 프로젝트는 논문 설정의 5). 저자 공개 도구는 1개만 받는다.
     # time_limit: testpilot2가 남은 함수를 버리기 시작하는 시간(초). 기본 5시간으로는 모자랄 수 있어 12시간으로 둔다.
     # workers: 대상 함수를 나눠 동시에 도는 testpilot2 프로세스 수(test-survival Pull Request 96).
     params: {temperature: 0, max_tokens: 16384, completions: 1, max_snippets: 3, snippet_lines: 20, time_limit: 43200, workers: 4}

@@ -4,8 +4,8 @@ Exposure is coverage at c−1 of at least one executable pre-image changed line 
 
 | Exposure / break | Dev | Ouédraogo | KTester | TestPilot |
 |---|---:|---:|---:|---:|
-| Exposed / broken | 1 | 13 | 21 | 9 |
-| Exposed / none broken | 29 | 16 | 7 | 18 |
-| Unexposed / broken | 0 | 11 | 24 | 8 |
-| Unexposed / none broken | 31 | 21 | 9 | 26 |
+| Exposed / broken | 1 | 7 | 21 | 9 |
+| Exposed / none broken | 29 | 22 | 6 | 16 |
+| Unexposed / broken | 0 | 8 | 21 | 7 |
+| Unexposed / none broken | 31 | 24 | 13 | 29 |
 | Unavailable | 0 | 0 | 0 | 0 |

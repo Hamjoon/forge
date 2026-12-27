@@ -7,6 +7,19 @@
   "never_failed_at_most_alive": true,
   "never_failed_nonincreasing": true,
   "index_zero_from_anchor": true,
+  "frozen": {
+    "dev": 815,
+    "ouedraogo": 3339,
+    "ktester": 3993,
+    "testpilot": 2243
+  },
+  "passing_at_t": {
+    "dev": 815,
+    "ouedraogo": 1277,
+    "ktester": 3441,
+    "testpilot": 847
+  },
+  "frozen_sha256": "cb3c639e134940df448b12465d2ea99020ee2a8ae3061a5e80d5e9f8286d9748",
   "raw_records": 444,
   "expected_raw_records": 444,
   "raw_count_matches": true,
@@ -63,8 +76,9 @@ Coverage: identical executable line sets across all 4 groups at 69 indices. Requ
 
 | Check | Dev | Ouédraogo | KTester | TestPilot |
 |---|---:|---:|---:|---:|
-| Fixed denominator | 815 | 3339 | 3993 | 2243 |
-| Passing at the last index | 810 | 1278 | 3425 | 848 |
+| Frozen methods | 815 | 3339 | 3993 | 2243 |
+| Passing at t (fixed denominator) | 815 | 1277 | 3441 | 847 |
+| Passing at the last index | 810 | 1275 | 3416 | 845 |
 | Survival records | 110 | 110 | 110 | 110 |
 | Coverage records | 69 | 69 | 69 | 69 |
 | Matching executable universes | 69 | 69 | 69 | 69 |
