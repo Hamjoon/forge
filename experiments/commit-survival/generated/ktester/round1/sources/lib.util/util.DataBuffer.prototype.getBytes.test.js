@@ -1,223 +1,239 @@
-/* eslint-env mocha */
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/**
- * Helper: convert a binary string (as returned by DataBuffer.getBytes)
- * into an array of byte values.
- * @param {string} str
- * @returns {number[]}
- */
-function strToArray(str) {
-  return Array.from(str).map(ch => ch.charCodeAt(0));
-}
-
-/**
- * Helper used in the original tests that expected a DataView.
- * It now simply forwards to strToArray so the same assertions work.
- * @param {string} str
- * @returns {number[]}
- */
-function viewToArray(str) {
-  return strToArray(str);
-}
-
-/**
- * Create a fresh DataBuffer (forge's ByteBuffer) instance.
- * Using `forge.util.createBuffer()` is the public way to obtain a
- * DataBuffer; constructing `new forge.util.DataBuffer()` directly
- * does not initialise the internal `data` property correctly and
- * leads to type errors.
- * @returns {object}
- */
-function newBuffer() {
-  return node_forge.util.createBuffer();
-}
-
 describe('util.DataBuffer.prototype.getBytes', function () {
-  // No special setup/teardown needed for these pure‑memory tests
-  before(function () { });
-  beforeEach(function () { });
-  afterEach(function () { });
-  after(function () { });
+  /** @type {util.DataBuffer} */
+  let buffer;
 
-  it('should return a string of the requested count and advance the read pointer', function () {
-    const db = newBuffer();
-    // put bytes 0x61, 0x62, 0x63 ('a','b','c')
-    db.putByte(0x61).putByte(0x62).putByte(0x63);
+  // Helper to convert a DataView (or Uint8Array) returned by getBytes
+  // into a plain array of numbers for easy comparison.
+  function viewToArray(view) {
+    if (view === '') {
+      return '';
+    }
+    // view may be a DataView (as returned by DataBuffer) or a Uint8Array.
+    const arr = view instanceof Uint8Array ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    return Array.from(arr);
+  }
 
-    const part = db.getBytes(2);               // request first 2 bytes
-    assert.strictEqual(typeof part, 'string');
-    assert.deepStrictEqual(strToArray(part), [0x61, 0x62]); // 'a','b'
-
-    // only one byte should remain
-    assert.strictEqual(db.length(), 1);
-    const remaining = db.getBytes();          // read the rest (no count)
-    assert.deepStrictEqual(strToArray(remaining), [0x63]); // 'c'
-    assert.strictEqual(db.length(), 0);
+  before(function () {
+    // No global setup required.
   });
 
-  it('should return all bytes when count is undefined (or null) and clear the buffer', function () {
-    const db = newBuffer();
-    db.putBytes('ABC'); // three bytes: 0x41,0x42,0x43
-
-    const all = db.getBytes(); // undefined count
-    assert.strictEqual(typeof all, 'string');
-    assert.deepStrictEqual(strToArray(all), [0x41, 0x42, 0x43]);
-
-    // buffer should be cleared
-    assert.strictEqual(db.length(), 0);
-    assert.ok(db.isEmpty());
+  beforeEach(function () {
+    // Create a fresh DataBuffer and fill it with the ASCII bytes for "ABCD"
+    buffer = new node_forge.util.DataBuffer();
+    // `putBytes` on the forge DataBuffer expects binary data. Supplying a Uint8Array
+    // avoids the internal `str.charCodeAt` call that fails when a non‑string is
+    // inadvertently passed.
+    buffer.putBytes(new Uint8Array([65, 66, 67, 68])); // "ABCD"
   });
 
-  it('should return an empty string when count is 0 and leave the buffer untouched', function () {
-    const db = newBuffer();
-    db.putBytes('XY'); // two bytes
-
-    const empty = db.getBytes(0);
-    assert.strictEqual(empty, '');
-
-    // buffer must still contain the original bytes
-    assert.strictEqual(db.length(), 2);
-    const all = db.getBytes(); // now read everything
-    assert.deepStrictEqual(strToArray(all), [0x58, 0x59]); // 'X','Y'
+  afterEach(function () {
+    // Release reference for GC and ensure no cross‑test contamination.
+    buffer = null;
   });
 
-  it('should not read more than the available bytes when count exceeds length', function () {
-    const db = newBuffer();
-    db.putByte(0xFF); // single byte
-
-    const result = db.getBytes(5); // request more than exists
-    assert.strictEqual(typeof result, 'string');
-    assert.deepStrictEqual(strToArray(result), [0xFF]);
-
-    // read pointer should now be at the end; length is zero
-    assert.strictEqual(db.length(), 0);
+  after(function () {
+    // No global teardown required.
   });
 
-  it('should treat null as “read all” (same as undefined) and clear the buffer', function () {
-    const db = newBuffer();
-    db.putBytes('12345'); // five bytes
-
-    const all = db.getBytes(null);
-    assert.strictEqual(typeof all, 'string');
-    assert.deepStrictEqual(strToArray(all), [0x31, 0x32, 0x33, 0x34, 0x35]); // '1'..'5'
-
-    // buffer cleared
-    assert.strictEqual(db.length(), 0);
-    assert.ok(db.isEmpty());
+  it('should return all bytes when called without arguments and clear the buffer', function () {
+    const result = buffer.getBytes(); // no count
+    const arr = viewToArray(result);
+    assert.deepStrictEqual(arr, [65, 66, 67, 68], 'Returned bytes should match the original data');
+    // Buffer should now be empty
+    assert.strictEqual(buffer.isEmpty(), true, 'Buffer should be empty after reading all bytes');
+    assert.strictEqual(buffer.length(), 0, 'Length should be zero after full read');
   });
 
-  it('DataBuffer.getBytes – empty buffer, count undefined', function () {
-    const db = newBuffer();
-    const result = db.getBytes(); // count omitted (undefined)
-    assert.strictEqual(typeof result, 'string');
-    assert.strictEqual(result, '');
-    // Buffer should stay empty
-    assert.strictEqual(db.length(), 0);
-    assert.ok(db.isEmpty());
+  it('should return an empty string when count is zero', function () {
+    const result = buffer.getBytes(0);
+    assert.strictEqual(result, '', 'Result should be an empty string for count === 0');
+    // Buffer state must be unchanged
+    assert.strictEqual(buffer.isEmpty(), false, 'Buffer should remain non‑empty');
+    assert.strictEqual(buffer.length(), 4, 'Length should stay unchanged');
   });
 
-  it('DataBuffer.getBytes – full read when unread (count undefined)', function () {
-    const db = newBuffer();
-    db.putByte(0x01).putByte(0x02).putByte(0x03);
-    const result = db.getBytes(null); // explicit null → same as undefined
-    assert.strictEqual(typeof result, 'string');
-    assert.deepStrictEqual(viewToArray(result), [0x01, 0x02, 0x03]);
-    // Buffer cleared after full read
-    assert.strictEqual(db.length(), 0);
-    assert.ok(db.isEmpty());
+  it('should read the specified number of bytes and advance the read pointer', function () {
+    const first = buffer.getBytes(2);
+    const arr1 = viewToArray(first);
+    assert.deepStrictEqual(arr1, [65, 66], 'First two bytes should be returned');
+
+    // After reading two bytes, length should be 2 (remaining bytes)
+    assert.strictEqual(buffer.length(), 2, 'Remaining length should be 2 after reading 2 bytes');
+
+    const second = buffer.getBytes(2);
+    const arr2 = viewToArray(second);
+    assert.deepStrictEqual(arr2, [67, 68], 'Next two bytes should be returned');
+
+    // Buffer should now be empty
+    assert.strictEqual(buffer.isEmpty(), true, 'Buffer should be empty after reading all bytes');
   });
 
-  it('DataBuffer.getBytes – full read after partial consumption (read > 0, count undefined)', function () {
-    const db = newBuffer();
-    // Fill with four bytes
-    db.putByte(0xAA).putByte(0xBB).putByte(0xCC).putByte(0xDD);
-    // Consume first two bytes
-    assert.strictEqual(db.getByte(), 0xAA);
-    assert.strictEqual(db.getByte(), 0xBB);
-    // Now read the rest with no count
-    const result = db.getBytes(); // undefined count
-    assert.strictEqual(typeof result, 'string');
-    assert.deepStrictEqual(viewToArray(result), [0xCC, 0xDD]);
-    // Buffer should be cleared
-    assert.strictEqual(db.length(), 0);
-    assert.ok(db.isEmpty());
+  it('should clamp count to available bytes when count exceeds buffer length', function () {
+    const result = buffer.getBytes(10); // request more than available
+    const arr = viewToArray(result);
+    assert.deepStrictEqual(arr, [65, 66, 67, 68], 'Should return only the available bytes');
+    // Buffer must be cleared after this operation
+    assert.strictEqual(buffer.isEmpty(), true, 'Buffer should be empty after over‑read');
   });
 
-  it('DataBuffer.getBytes – partial read with explicit count', function () {
-    const db = newBuffer();
-    db.putByte(0x10).putByte(0x20).putByte(0x30);
-    const result = db.getBytes(2);
-    assert.strictEqual(typeof result, 'string');
-    assert.deepStrictEqual(viewToArray(result), [0x10, 0x20]);
-    // One byte should remain
-    assert.strictEqual(db.length(), 1);
-    assert.deepStrictEqual(viewToArray(db.getBytes()), [0x30]);
-    assert.strictEqual(db.length(), 0);
+  it('should return an empty DataView when reading from an already empty buffer', function () {
+    // Exhaust the buffer first
+    buffer.getBytes(); // consumes all bytes
+    // Now buffer is empty
+    const result = buffer.getBytes(); // no count
+    // result is a DataView with zero length
+    assert.ok(result instanceof DataView, 'Result should be a DataView');
+    assert.strictEqual(result.byteLength, 0, 'Returned DataView should have zero length');
   });
 
-  it('DataBuffer.getBytes – count larger than available bytes', function () {
-    const db = newBuffer();
-    db.putByte(0x11).putByte(0x22);
-    const result = db.getBytes(5); // request more than present
-    assert.strictEqual(typeof result, 'string');
-    assert.deepStrictEqual(viewToArray(result), [0x11, 0x22]);
-    // Buffer should be empty
-    assert.strictEqual(db.length(), 0);
-    assert.ok(db.isEmpty());
+  it('default (undefined) reads all bytes and clears the buffer', function () {
+    const result = buffer.getBytes(); // no argument
+    assert.ok(result instanceof DataView, 'Result should be a DataView');
+    assert.deepStrictEqual(viewToArray(result), [65, 66, 67, 68]);
+    assert.strictEqual(buffer.isEmpty(), true, 'Buffer must be empty after full read');
+    assert.strictEqual(buffer.length(), 0);
+    assert.strictEqual(buffer.read, 0);
+    assert.strictEqual(buffer.write, 0);
   });
 
-  it('DataBuffer.getBytes – count equal to zero', function () {
-    const db = newBuffer();
-    db.putBytes('XY'); // 0x58, 0x59
-    const result = db.getBytes(0);
-    // Should return an empty string
-    assert.strictEqual(result, '');
-    // Buffer must remain unchanged
-    assert.strictEqual(db.length(), 2);
-    const all = db.getBytes(); // now read everything
-    assert.strictEqual(typeof all, 'string');
-    assert.deepStrictEqual(viewToArray(all), [0x58, 0x59]);
+  it('null argument behaves like undefined (read all, clear)', function () {
+    const result = buffer.getBytes(null);
+    assert.ok(result instanceof DataView);
+    assert.deepStrictEqual(viewToArray(result), [65, 66, 67, 68]);
+    assert.strictEqual(buffer.isEmpty(), true);
   });
 
-  it('DataBuffer.getBytes – null count (treated like undefined)', function () {
-    const db = newBuffer();
-    db.putBytes('12345'); // bytes 0x31..0x35
-    const result = db.getBytes(null);
-    assert.strictEqual(typeof result, 'string');
-    assert.deepStrictEqual(viewToArray(result), [0x31, 0x32, 0x33, 0x34, 0x35]);
-    // Buffer cleared
-    assert.strictEqual(db.length(), 0);
-    assert.ok(db.isEmpty());
+  it('count === 0 returns empty string and leaves buffer untouched', function () {
+    const result = buffer.getBytes(0);
+    assert.strictEqual(result, '', 'Result must be empty string');
+    assert.strictEqual(buffer.isEmpty(), false);
+    assert.strictEqual(buffer.length(), 4);
+    assert.strictEqual(buffer.read, 0);
+    assert.strictEqual(buffer.write, 4);
   });
 
-  it('DataBuffer.getBytes – throws when internal data lacks slice()', function () {
-    const db = newBuffer();
-    // Replace internal data with a plain object lacking slice()
-    db.data = { bogus: true };
+  it('count less than available bytes returns that many bytes and advances read pointer', function () {
+    const result = buffer.getBytes(2);
+    assert.deepStrictEqual(viewToArray(result), [65, 66]);
+    assert.strictEqual(buffer.length(), 2);
+    assert.strictEqual(buffer.read, 2);
+    assert.strictEqual(buffer.write, 4);
+  });
+
+  it('count greater than available bytes returns only the remaining bytes and empties the buffer', function () {
+    const result = buffer.getBytes(10);
+    assert.deepStrictEqual(viewToArray(result), [65, 66, 67, 68]);
+    assert.strictEqual(buffer.isEmpty(), true);
+    assert.strictEqual(buffer.read, 4);
+    assert.strictEqual(buffer.write, 4);
+  });
+
+  it('negative count returns empty DataView and does not modify buffer', function () {
+    const result = buffer.getBytes(-3);
+    // slice with a negative length yields an empty view
+    assert.ok(result instanceof DataView);
+    assert.strictEqual(result.byteLength, 0);
+    // buffer unchanged
+    assert.strictEqual(buffer.read, 0);
+    assert.strictEqual(buffer.length(), 4);
+  });
+
+  it('empty buffer with undefined returns empty DataView and stays cleared', function () {
+    // empty the buffer first
+    buffer.getBytes();
+    const result = buffer.getBytes(); // second call on empty buffer
+    assert.ok(result instanceof DataView);
+    assert.strictEqual(result.byteLength, 0);
+    assert.strictEqual(buffer.isEmpty(), true);
+  });
+
+  it('empty buffer with positive count returns empty DataView and leaves state unchanged', function () {
+    buffer.getBytes(); // clear it
+    const result = buffer.getBytes(5);
+    assert.ok(result instanceof DataView);
+    assert.strictEqual(result.byteLength, 0);
+    assert.strictEqual(buffer.isEmpty(), true);
+  });
+
+  it('boolean true count returns one byte and advances read pointer', function () {
+    const result = buffer.getBytes(true);
+    assert.deepStrictEqual(viewToArray(result), [65]);
+    assert.strictEqual(buffer.read, 1);
+    assert.strictEqual(buffer.length(), 3);
+  });
+
+  it('numeric string count behaves like number', function () {
+    const result = buffer.getBytes('2');
+    assert.deepStrictEqual(viewToArray(result), [65, 66]);
+    assert.strictEqual(buffer.read, 2);
+    assert.strictEqual(buffer.length(), 2);
+  });
+
+  it('Infinity count returns whole buffer', function () {
+    const result = buffer.getBytes(Infinity);
+    assert.deepStrictEqual(viewToArray(result), [65, 66, 67, 68]);
+    assert.strictEqual(buffer.isEmpty(), true);
+  });
+
+  it('object count returns empty DataView and does not consume buffer', function () {
+    const result = buffer.getBytes({});
+    assert.ok(result instanceof DataView);
+    assert.strictEqual(result.byteLength, 0);
+    // buffer unchanged
+    assert.strictEqual(buffer.read, 0);
+    assert.strictEqual(buffer.length(), 4);
+  });
+
+  it('after a partial read, calling without argument returns remaining bytes and clears buffer', function () {
+    // first consume two bytes
+    buffer.getBytes(2);
+    assert.strictEqual(buffer.read, 2);
+    assert.strictEqual(buffer.length(), 2);
+
+    // now read the rest without argument
+    const result = buffer.getBytes();
+    assert.deepStrictEqual(viewToArray(result), [67, 68]);
+    assert.strictEqual(buffer.isEmpty(), true);
+    assert.strictEqual(buffer.read, 0);
+    assert.strictEqual(buffer.write, 0);
+  });
+
+  it('after full read via count, subsequent undefined call returns empty DataView', function () {
+    buffer.getBytes(10); // exhaust buffer
+    assert.strictEqual(buffer.isEmpty(), true);
+    const result = buffer.getBytes(); // another call
+    assert.ok(result instanceof DataView);
+    assert.strictEqual(result.byteLength, 0);
+    assert.strictEqual(buffer.isEmpty(), true);
+  });
+
+  it('Symbol count throws TypeError', function () {
     assert.throws(() => {
-      db.getBytes(); // undefined count triggers slice()
+      buffer.getBytes(Symbol('test'));
     }, TypeError);
   });
 
-  it('DataBuffer.getBytes – throws when count is a Symbol', function () {
-    const db = newBuffer();
-    db.putByte(0x00);
-    const sym = Symbol('test');
+  it('BigInt count throws TypeError', function () {
     assert.throws(() => {
-      db.getBytes(sym);
+      // eslint-disable-next-line no-undef
+      buffer.getBytes(10n);
     }, TypeError);
   });
 
-  it('DataBuffer.getBytes – throws when count object\'s valueOf throws', function () {
-    const db = newBuffer();
-    db.putByte(0x00);
-    const badObj = {
-      valueOf: () => { throw new Error('valueOf failure'); }
-    };
+  it('internal data lacking slice method throws TypeError', function () {
+    buffer.data = {}; // replace with plain object
     assert.throws(() => {
-      db.getBytes(badObj);
-    }, /valueOf failure/);
+      buffer.getBytes();
+    }, TypeError);
+  });
+
+  it('internal data set to null throws TypeError', function () {
+    buffer.data = null;
+    assert.throws(() => {
+      buffer.getBytes();
+    }, TypeError);
   });
 });

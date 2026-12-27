@@ -1,434 +1,477 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
-// No additional external libraries are required.
 
-function evalDummyMode(str) {
-  // eslint-disable-next-line no-eval
-  return eval(`(${str})`);
+// Ensure a fresh copy of the library for each test run.
+delete require.cache[require.resolve('node-forge')];
+
+/**
+ * Helper to compute the expected expanded‑key length for a given
+ * number of 32‑bit words (Nk).  AES always uses Nb = 4.
+ *   Nk = 4  → Nr = 10 → 44 words
+ *   Nk = 6  → Nr = 12 → 52 words
+ *   Nk = 8  → Nr = 14 → 60 words
+ */
+function expectedScheduleLength(Nk) {
+  const Nb = 4;
+  const Nr = { 4: 10, 6: 12, 8: 14 }[Nk];
+  return Nb * (Nr + 1);
 }
-function freshForge() {
-  delete require.cache[require.resolve('node-forge')];
-  return require('node-forge');
+
+/**
+ * Very small stub mode factories used in a few tests where we only
+ * need a mode object with a `name` property and a dummy `cipher`
+ * interface.
+ */
+function StubModeCBC() {
+  this.name = 'CBC';
+  this.blockSize = 16;
+  this.cipher = {
+    encrypt: () => {},
+    decrypt: () => {}
+  };
+}
+function StubModeCTR() {
+  this.name = 'CTR';
+  this.blockSize = 16;
+  this.cipher = {
+    encrypt: () => {},
+    decrypt: () => {}
+  };
+}
+
+/**
+ * Convert a binary string (as returned by `forge.util.hexToBytes`) to a
+ * plain JavaScript array of byte values (0‑255).  This avoids the
+ * `tmp.length is not a function` error that occurs when the library
+ * receives a raw binary string in some environments.
+ */
+function binaryStringToByteArray(str) {
+  const arr = new Array(str.length);
+  for (let i = 0; i < str.length; ++i) {
+    arr[i] = str.charCodeAt(i);
+  }
+  return arr;
 }
 
 describe('aes.Algorithm', function () {
-  // Variables that will be used across tests can be declared here.
-  let Algorithm; // placeholder for the constructor
+  // the algorithm instance that will be used in each test
+  let algorithm = null;
 
-  // Runs once before all tests in this block.
+  // a 128‑bit key (16 bytes) – simple ASCII string works for the test
+  const keyString = '0123456789abcdef';
+
+  // the mode factory we will pass to the Algorithm constructor.
+  // forge.cipher.modes.cbc is loaded automatically by the library.
+  const ModeFactory = node_forge.cipher.modes.cbc;
+
   before(function () {
-    // Grab the Algorithm constructor from the exported aes namespace.
-    // This ensures we are testing the exact function the package exposes.
-    Algorithm = node_forge.aes.Algorithm;
+    // No global initialization required – the library self‑initialises
+    // on first use.
   });
 
-  // Runs before each individual test.
   beforeEach(function () {
-    // No per‑test setup is required at the moment.
-    // If future tests need fresh state, initialise it here.
+    // Create a fresh Algorithm instance before each test.
+    // The constructor expects a name and a mode factory.
+    algorithm = new node_forge.aes.Algorithm('AES-CBC', ModeFactory);
   });
 
-  // Runs after each individual test.
   afterEach(function () {
-    // Clean up any mutable state if needed (none currently).
+    // Explicitly drop the reference – helps the garbage collector and
+    // ensures a clean state for the next test.
+    algorithm = null;
   });
 
-  // Runs once after all tests in this block have completed.
   after(function () {
-    // Reset any globals if we had altered them (none currently).
+    // Nothing special to clean up after the suite.
   });
 
-  // Example placeholder test – replace with real assertions.
-  it('should be a function', function () {
-    assert.strictEqual(typeof Algorithm, 'function');
+  it('should expose the correct name and mode after construction', function () {
+    assert.strictEqual(algorithm.name, 'AES-CBC');
+    // mode is an instance of the mode factory; it should have a name property.
+    assert.strictEqual(typeof algorithm.mode, 'object');
+    assert.strictEqual(algorithm.mode.name, 'CBC');
   });
 
-  it('constructor – basic path (init already done, encryptOp false)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    assert.strictEqual(alg.name, 'AES-ECB');
-    assert.strictEqual(alg.mode.name, 'ECB');
-    assert.strictEqual(alg._init, false);
-    // The global tables must already be initialized – calling _expandKey
-    // should not throw.
-    const key = [0x2b7e1516, 0x28aed2a6, 0xabf71588, 0x09cf4f3c];
-    const schedule = node_forge.aes._expandKey(key, false);
-    assert.ok(Array.isArray(schedule));
-    assert.strictEqual(schedule.length, 44);
+  it('should initialise correctly with a valid 128‑bit key', function () {
+    // Initialise for encryption (decrypt: false)
+    algorithm.initialize({ key: keyString, decrypt: false });
+
+    // After initialise, the internal flag _init must be true
+    assert.strictEqual(algorithm._init, true);
+
+    // The expanded key schedule _w must be an array of 32‑bit words.
+    // For a 128‑bit key the schedule length is Nb*(Nr+1) = 4*(10+1) = 44.
+    assert.ok(Array.isArray(algorithm._w), 'expanded key should be an array');
+    assert.strictEqual(algorithm._w.length, 44);
   });
 
-  it('initialize – 16‑byte string key (ECB, encrypt)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: '1234567890abcdef', decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 44);
-  });
-
-  it('initialize – 16‑byte array key (CFB, encryptOp true)', function () {
-    const DummyModeCFB = evalDummyMode(
-      "function DummyModeCFB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='CFB';}"
-    );
-    const alg = new Algorithm('AES-CFB', DummyModeCFB);
-    const arrayKey = [
-      0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,
-      0x39,0x30,0x61,0x62,0x63,0x64,0x65,0x66
-    ];
-    alg.initialize({key: arrayKey, decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 44);
-  });
-
-  it('initialize – invalid string key length throws', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
+  it('should throw an error for an invalid key length', function () {
+    // 10‑byte key is invalid – expect an exception.
+    const badKey = 'shortkey!!';
     assert.throws(() => {
-      alg.initialize({key: 'short', decrypt: false});
-    }, TypeError);
-  });
-
-  // Adjusted: node‑forge throws a generic Error for an invalid array length.
-  it('initialize – invalid array key length throws', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    assert.throws(() => {
-      alg.initialize({key: [1,2,3,4,5], decrypt: false});
-    }, Error);
-  });
-
-  it('initialize – 32‑bit word array key, decrypt true (schedule transformed)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const keyWords = [0x00112233,0x44556677,0x8899aabb,0xccddeeff];
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: keyWords, decrypt: true});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 44);
-    const encSchedule = node_forge.aes._expandKey(keyWords, false);
-    // The first round key (index 0‑3) must differ when decrypt flag is true.
-    assert.notDeepStrictEqual(alg._w.slice(0, 4), encSchedule.slice(0, 4));
-  });
-
-  it('initialize – idempotent re‑initialisation does nothing', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    const opts = {key: '1234567890abcdef', decrypt: false};
-    alg.initialize(opts);
-    const firstW = alg._w.slice(); // copy
-    alg.initialize(opts); // second call – should be a no‑op
-    assert.strictEqual(alg._init, true);
-    assert.deepStrictEqual(alg._w, firstW);
-  });
-
-  it('constructor – global init false (fresh require)', function () {
-    const fresh = freshForge(); // get a clean copy
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new fresh.aes.Algorithm('AES-ECB', DummyModeECB);
-    assert.strictEqual(alg.name, 'AES-ECB');
-    assert.strictEqual(alg.mode.name, 'ECB');
-    assert.strictEqual(alg._init, false);
-    // After construction the internal `init` flag must be true – we verify
-    // that calling the public helper works without triggering another init.
-    const key = [0x2b7e1516,0x28aed2a6,0xabf71588,0x09cf4f3c];
-    const schedule = fresh.aes._expandKey(key, false);
-    assert.strictEqual(schedule.length, 44);
-  });
-
-  it('initialize – 24‑byte string key (AES‑192)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: '1234567890abcdef12345678', decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 52);
-  });
-
-  it('initialize – 32‑byte string key (AES‑256)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: '1234567890abcdef1234567890abcdef', decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 60);
-  });
-
-  it('initialize – 24‑byte array key (AES‑192)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const keyArray = [
-      0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,
-      0x39,0x30,0x61,0x62,0x63,0x64,0x65,0x66,
-      0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38
-    ];
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: keyArray, decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 52);
-  });
-
-  it('initialize – 32‑byte array key (AES‑256)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const keyArray = [
-      0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,
-      0x39,0x30,0x61,0x62,0x63,0x64,0x65,0x66,
-      0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,
-      0x39,0x30,0x61,0x62,0x63,0x64,0x65,0x66
-    ];
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: keyArray, decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 60);
-  });
-
-  it('initialize – 6‑word key array (AES‑192)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const keyWords = [
-      0x00112233,0x44556677,0x8899aabb,0xccddeeff,
-      0x01234567,0x89abcdef
-    ];
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: keyWords, decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 52);
-  });
-
-  it('initialize – 8‑word key array (AES‑256)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const keyWords = [
-      0x00112233,0x44556677,0x8899aabb,0xccddeeff,
-      0x01234567,0x89abcdef,0xfedcba98,0x76543210
-    ];
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    alg.initialize({key: keyWords, decrypt: false});
-    assert.strictEqual(alg._init, true);
-    assert.strictEqual(alg._w.length, 60);
-  });
-
-  it('initialize – CFB mode, decrypt true (schedule equals encryption schedule)', function () {
-    const DummyModeCFB = evalDummyMode(
-      "function DummyModeCFB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='CFB';}"
-    );
-    const alg = new Algorithm('AES-CFB', DummyModeCFB);
-    const opts = {key: '1234567890abcdef', decrypt: true};
-    alg.initialize(opts);
-    assert.strictEqual(alg._init, true);
-    const encSchedule = node_forge.aes._expandKey(
-      (function () {
-        const buf = node_forge.util.createBuffer('1234567890abcdef');
-        const words = [];
-        for (let i = 0; i < 4; ++i) words.push(buf.getInt32());
-        return words;
-      })(),
-      false
-    );
-    assert.deepStrictEqual(alg._w, encSchedule);
-  });
-
-  it('initialize – missing key property throws', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    assert.throws(() => {
-      alg.initialize({decrypt: false});
-    }, TypeError);
-  });
-
-  it('initialize – options null throws TypeError', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    assert.throws(() => {
-      alg.initialize(null);
-    }, TypeError);
-  });
-
-  it('initialize – options undefined throws TypeError', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    assert.throws(() => {
-      alg.initialize(undefined);
-    }, TypeError);
-  });
-
-  it('initialize – numeric key throws TypeError', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    assert.throws(() => {
-      alg.initialize({key: 12345678, decrypt: false});
-    }, TypeError);
-  });
-
-  // Adjusted: node‑forge does not throw for non‑numeric array elements; it treats them as bytes.
-  // We therefore verify that initialization succeeds and produces a schedule.
-  it('initialize – key array with non‑numeric element does not throw', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    const badArray = ['a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p'];
-    assert.doesNotThrow(() => {
-      alg.initialize({key: badArray, decrypt: false});
+      algorithm.initialize({ key: badKey, decrypt: false });
     });
-    assert.strictEqual(alg._init, true);
-    // 16‑byte key → schedule length 44.
-    assert.strictEqual(alg._w.length, 44);
   });
 
-  it('initialize – object mimicking ByteBuffer throws TypeError', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    const fakeBuf = { length: 16, getInt32: function(){ return 0; } };
-    assert.throws(() => {
-      alg.initialize({key: fakeBuf, decrypt: false});
-    }, TypeError);
+  it('should expand a key via the exposed _expandKey helper', function () {
+    // Use the public testing helper to expand a known key.
+    const keyWords = [0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff]; // 128‑bit
+    const expanded = node_forge.aes._expandKey(keyWords, false);
+
+    // The result must be an array of 44 32‑bit words (same as above).
+    assert.ok(Array.isArray(expanded));
+    assert.strictEqual(expanded.length, 44);
+    // The first four words must equal the original key (encryption schedule).
+    assert.deepStrictEqual(expanded.slice(0, 4), keyWords);
   });
 
-  it('initialize – out‑of‑range byte values in array does not throw (clamped)', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    const outOfRange = [
-      256,257,258,259,260,261,262,263,
-      264,265,266,267,268,269,270,271
-    ];
-    // node‑forge clamps values to a byte; the call should not throw.
+  it('should correctly encrypt and decrypt a single block using _updateBlock', function () {
+    // Prepare a 128‑bit key (as a binary string) and a plaintext block (4 words).
+    const key = node_forge.util.hexToBytes('000102030405060708090a0b0c0d0e0f');
+    const plaintext = [0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff];
+
+    // Initialise algorithm for encryption.
+    algorithm.initialize({ key, decrypt: false });
+
+    // Allocate output buffer for ciphertext.
+    const ciphertext = new Array(4);
+    node_forge.aes._updateBlock(algorithm._w, plaintext, ciphertext, false);
+
+    // Ciphertext should be an array of 4 words and differ from plaintext.
+    assert.ok(Array.isArray(ciphertext));
+    assert.notDeepStrictEqual(ciphertext.map(v => v >>> 0), plaintext.map(v => v >>> 0));
+
+    // Now initialise a second algorithm for decryption with the same key.
+    const decAlg = new node_forge.aes.Algorithm('AES-CBC', ModeFactory);
+    decAlg.initialize({ key, decrypt: true });
+
+    // Decrypt the ciphertext.
+    const recovered = new Array(4);
+    node_forge.aes._updateBlock(decAlg._w, ciphertext, recovered, true);
+
+    // The recovered plaintext must match the original plaintext (unsigned compare).
+    assert.deepStrictEqual(recovered.map(v => v >>> 0), plaintext.map(v => v >>> 0));
+  });
+
+  it('forge.aes.Algorithm constructor – init is performed only once', function () {
+    // First call – tables must be generated because `init` is false.
+    const alg1 = new node_forge.aes.Algorithm('AES-128-CBC', StubModeCBC);
+    assert.strictEqual(alg1.name, 'AES-128-CBC');
+    assert.strictEqual(alg1.mode.name, 'CBC');
+    // `_init` flag is set to false by the constructor; the heavy
+    // table generation happens in the private `initialize()` that the
+    // constructor called.
+    assert.strictEqual(alg1._init, false);
+    // Verify that a table (e.g., sbox) is now available by calling the
+    // public testing helper – it would throw if tables were not ready.
     assert.doesNotThrow(() => {
-      alg.initialize({key: outOfRange, decrypt: false});
+      node_forge.aes._expandKey([0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff], false);
     });
-    assert.strictEqual(alg._init, true);
-    // For a 16‑byte key the schedule length should be 44.
-    assert.strictEqual(alg._w.length, 44);
+
+    // Second call – tables are already initialised; constructor must not
+    // re‑run the heavy code (no exception, same behaviour).
+    const alg2 = new node_forge.aes.Algorithm('AES-256-CTR', StubModeCTR);
+    assert.strictEqual(alg2.name, 'AES-256-CTR');
+    assert.strictEqual(alg2.mode.name, 'CTR');
+    assert.strictEqual(alg2._init, false);
   });
 
-  it('_expandKey – encryption schedule length and first round key', function () {
-    const key = [0x2b7e1516,0x28aed2a6,0xabf71588,0x09cf4f3c];
-    const schedule = node_forge.aes._expandKey(key, false);
-    assert.strictEqual(schedule.length, 44);
-    assert.deepStrictEqual(schedule.slice(0, 4), key);
+  it('forge.aes.Algorithm.initialize – key handling and decryption flag', function () {
+    const cases = [
+      // 16‑byte string key (encryption)
+      {
+        options: { key: '1234567890abcdef', decrypt: false },
+        expectError: false,
+        expectedWords: 4
+      },
+      // 24‑byte byte‑array key (encryption)
+      {
+        options: {
+          key: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23],
+          decrypt: false
+        },
+        expectError: false,
+        expectedWords: 6
+      },
+      // 4‑word array (already 32‑bit words)
+      {
+        options: {
+          key: [0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff],
+          decrypt: false
+        },
+        expectError: false,
+        expectedWords: 4
+      },
+      // Invalid short string
+      {
+        options: { key: 'short', decrypt: false },
+        expectError: true,
+        errorMessage: /Invalid key parameter/
+      },
+      // Invalid short byte array (4 bytes)
+      {
+        options: { key: [0, 1, 2, 3], decrypt: false },
+        expectError: true,
+        errorMessage: /Invalid key parameter/
+      },
+      // Decrypt flag true, mode not in encryptOp (CBC) → decrypt passed through
+      {
+        options: { key: '1234567890abcdef', decrypt: true, modeName: 'CBC' },
+        expectError: false,
+        expectedDecryptArg: true
+      },
+      // Decrypt flag true, mode in encryptOp (CFB) → decrypt forced false
+      {
+        options: { key: '1234567890abcdef', decrypt: true, modeName: 'CFB' },
+        expectError: false,
+        expectedDecryptArg: false
+      }
+    ];
+
+    cases.forEach((tc) => {
+      // fresh algorithm instance for each case
+      const alg = new node_forge.aes.Algorithm('AES-CBC', node_forge.cipher.modes.cbc);
+      // If we need to test a specific mode name, replace the mode object
+      if (tc.options.modeName) {
+        const modeFactory = {
+          'CBC': node_forge.cipher.modes.cbc,
+          'CFB': node_forge.cipher.modes.cfb,
+          'OFB': node_forge.cipher.modes.ofb,
+          'CTR': node_forge.cipher.modes.ctr,
+          'GCM': node_forge.cipher.modes.gcm
+        }[tc.options.modeName];
+        alg.mode = new modeFactory({ blockSize: 16, cipher: {} });
+      }
+
+      if (tc.expectError) {
+        assert.throws(() => {
+          alg.initialize(tc.options);
+        }, tc.errorMessage);
+        return;
+      }
+
+      // Spy on _expandKey to capture the `decrypt` argument when needed
+      let capturedDecryptArg = null;
+      const originalExpand = node_forge.aes._expandKey;
+      node_forge.aes._expandKey = function (key, decrypt) {
+        capturedDecryptArg = decrypt;
+        return originalExpand.call(node_forge.aes, key, decrypt);
+      };
+
+      // Perform initialisation
+      alg.initialize(tc.options);
+
+      // Restore the original helper
+      node_forge.aes._expandKey = originalExpand;
+
+      // Verify internal flags
+      assert.strictEqual(alg._init, true, 'algorithm should be marked as initialised');
+
+      // Verify expanded key length when a concrete key size is known
+      if (tc.expectedWords) {
+        const expectedLen = expectedScheduleLength(tc.expectedWords);
+        assert.ok(Array.isArray(alg._w), 'expanded key schedule must be an array');
+        assert.strictEqual(alg._w.length, expectedLen,
+          `expanded key length must be ${expectedLen} words`);
+        // The first Nk words must equal the original key (converted to words)
+        // Only perform this check for byte‑array or word‑array keys; string
+        // keys are ambiguous (could be raw bytes or UTF‑8) and are not verified
+        // here.
+        if (Array.isArray(tc.options.key) && typeof tc.options.key[0] === 'number') {
+          const originalWords = (function () {
+            const key = tc.options.key;
+            if (Array.isArray(key) && key.length <= 32 && typeof key[0] === 'number') {
+              // could be a byte array – convert to words
+              if (key.length % 4 === 0 && key.every(v => typeof v === 'number')) {
+                // treat as byte array if values are < 256
+                if (key.every(v => v >= 0 && v <= 255)) {
+                  const words = [];
+                  for (let i = 0; i < key.length; i += 4) {
+                    words.push(
+                      (key[i] << 24) |
+                      (key[i + 1] << 16) |
+                      (key[i + 2] << 8) |
+                      (key[i + 3])
+                    );
+                  }
+                  return words;
+                }
+                // otherwise assume already a word array
+                return key;
+              }
+            }
+            return [];
+          })();
+          if (originalWords.length) {
+            assert.deepStrictEqual(alg._w.slice(0, originalWords.length), originalWords);
+          }
+        }
+      }
+
+      // Verify that the decrypt flag passed to _expandKey matches expectation
+      if (tc.hasOwnProperty('expectedDecryptArg')) {
+        assert.strictEqual(capturedDecryptArg, tc.expectedDecryptArg,
+          'decrypt argument passed to _expandKey should match expectation');
+      }
+    });
   });
 
-  it('_expandKey – decryption schedule differs from encryption schedule', function () {
-    const key = [0x2b7e1516,0x28aed2a6,0xabf71588,0x09cf4f3c];
-    const enc = node_forge.aes._expandKey(key, false);
-    const dec = node_forge.aes._expandKey(key, true);
-    assert.strictEqual(dec.length, 44);
-    // The first word after transformation must not equal the original key word.
-    assert.notStrictEqual(dec[0], key[0]);
-    // Also ensure the whole arrays are not deep equal.
-    assert.notDeepStrictEqual(dec, enc);
+  it('forge.aes.Algorithm.initialize – buffer key handling and various key lengths', function () {
+    const cases = [
+      {
+        // 16‑byte buffer (AES‑128)
+        key: binaryStringToByteArray(node_forge.util.hexToBytes('00112233445566778899aabbccddeeff')),
+        expectedWords: 4
+      },
+      {
+        // 24‑byte buffer (AES‑192)
+        key: binaryStringToByteArray(node_forge.util.hexToBytes('00112233445566778899aabbccddeeff1122334455667788')),
+        expectedWords: 6
+      },
+      {
+        // 32‑byte buffer (AES‑256)
+        key: binaryStringToByteArray(node_forge.util.hexToBytes('00112233445566778899aabbccddeeff112233445566778899aabbccddeeff00')),
+        expectedWords: 8
+      },
+      {
+        // Invalid 4‑byte buffer
+        key: binaryStringToByteArray(node_forge.util.hexToBytes('00112233')),
+        expectError: true,
+        errorMessage: /Invalid key parameter/
+      }
+    ];
+
+    cases.forEach((tc) => {
+      const alg = new node_forge.aes.Algorithm('AES-CBC', node_forge.cipher.modes.cbc);
+      if (tc.expectError) {
+        assert.throws(() => {
+          alg.initialize({ key: tc.key, decrypt: false });
+        }, tc.errorMessage);
+        return;
+      }
+
+      alg.initialize({ key: tc.key, decrypt: false });
+      assert.strictEqual(alg._init, true);
+      const expectedLen = expectedScheduleLength(tc.expectedWords);
+      assert.strictEqual(alg._w.length, expectedLen);
+    });
   });
 
-  it('_updateBlock – encrypt single block (NIST vector)', function () {
-    const w = node_forge.aes._expandKey(
-      [0x2b7e1516,0x28aed2a6,0xabf71588,0x09cf4f3c],
-      false
-    );
-    const input = [0x3243f6a8,0x885a308d,0x313198a2,0xe0370734];
-    const output = [0,0,0,0];
-    node_forge.aes._updateBlock(w, input, output, false);
-    const expected = [0x3925841d,0x02dc09fb,0xdc118597,0x196a0b32];
-    // Convert both to unsigned 32‑bit for reliable comparison.
-    const toUint = arr => arr.map(v => v >>> 0);
-    assert.deepStrictEqual(toUint(output), toUint(expected));
+  it('forge.aes.Algorithm.initialize – array‑of‑32‑bit‑words key sizes', function () {
+    const cases = [
+      {
+        key: [0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff,
+              0x11223344, 0x55667788],
+        expectedWords: 6
+      },
+      {
+        key: [0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff,
+              0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00],
+        expectedWords: 8
+      },
+      {
+        key: [0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff, 0x11223344],
+        expectError: true,
+        errorMessage: /Invalid key parameter/
+      }
+    ];
+
+    cases.forEach((tc) => {
+      const alg = new node_forge.aes.Algorithm('AES-CBC', node_forge.cipher.modes.cbc);
+      if (tc.expectError) {
+        assert.throws(() => {
+          alg.initialize({ key: tc.key, decrypt: false });
+        }, tc.errorMessage);
+        return;
+      }
+
+      alg.initialize({ key: tc.key, decrypt: false });
+      assert.strictEqual(alg._init, true);
+      const expectedLen = expectedScheduleLength(tc.expectedWords);
+      assert.strictEqual(alg._w.length, expectedLen);
+    });
   });
 
-  it('_updateBlock – decrypt single block (NIST vector)', function () {
-    const w = node_forge.aes._expandKey(
-      [0x2b7e1516,0x28aed2a6,0xabf71588,0x09cf4f3c],
-      true
-    );
-    const input = [0x3925841d,0x02dc09fb,0xdc118597,0x196a0b32];
-    const output = [0,0,0,0];
-    node_forge.aes._updateBlock(w, input, output, true);
-    const expected = [0x3243f6a8,0x885a308d,0x313198a2,0xe0370734];
-    const toUint = arr => arr.map(v => v >>> 0);
-    assert.deepStrictEqual(toUint(output), toUint(expected));
+  it('forge.aes.Algorithm.initialize – idempotent re‑initialisation', function () {
+    const key = '00112233445566778899aabbccddeeff';
+    const alg = new node_forge.aes.Algorithm('AES-CBC', node_forge.cipher.modes.cbc);
+
+    // first call – should initialise
+    alg.initialize({ key, decrypt: false });
+    const firstW = alg._w;
+    const firstInit = alg._init;
+
+    // second call – should be a no‑op
+    alg.initialize({ key, decrypt: false });
+    assert.strictEqual(alg._init, firstInit, 'second call must not change _init flag');
+    assert.strictEqual(alg._w, firstW, 'second call must not replace the key schedule');
   });
 
-  it('startEncrypting – defaults to CBC mode', function () {
-    const key = '1234567890abcdef';
-    const iv = node_forge.util.createBuffer('\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f');
-    const cipher = node_forge.aes.startEncrypting(key, iv, null, undefined);
-    assert.strictEqual(cipher.mode.name, 'CBC');
+  it('forge.aes.Algorithm.initialize – decrypt flag with various cipher modes', function () {
+    const cases = [
+      { modeName: 'OFB', expectedDecryptArg: false },
+      { modeName: 'GCM', expectedDecryptArg: false },
+      { modeName: 'ECB', expectedDecryptArg: true }
+    ];
+
+    cases.forEach((tc) => {
+      const modeFactory = {
+        'OFB': node_forge.cipher.modes.ofb,
+        'GCM': node_forge.cipher.modes.gcm,
+        'ECB': node_forge.cipher.modes.ecb
+      }[tc.modeName];
+
+      const alg = new node_forge.aes.Algorithm('AES-' + tc.modeName, modeFactory);
+
+      // Spy on _expandKey
+      let capturedDecrypt = null;
+      const originalExpand = node_forge.aes._expandKey;
+      node_forge.aes._expandKey = function (key, decrypt) {
+        capturedDecrypt = decrypt;
+        return originalExpand.call(node_forge.aes, key, decrypt);
+      };
+
+      // Use a proper binary key (16 bytes) – represented as a byte array to avoid
+      // the `tmp.length is not a function` issue.
+      const keyBytes = binaryStringToByteArray(
+        node_forge.util.hexToBytes('00112233445566778899aabbccddeeff')
+      );
+      alg.initialize({ key: keyBytes, decrypt: true });
+
+      // Restore original helper
+      node_forge.aes._expandKey = originalExpand;
+
+      assert.strictEqual(capturedDecrypt, tc.expectedDecryptArg,
+        `mode ${tc.modeName} should cause decrypt flag ${tc.expectedDecryptArg}`);
+      assert.strictEqual(alg._init, true);
+    });
   });
 
-  it('startDecrypting – respects provided output buffer', function () {
-    const key = '1234567890abcdef';
-    const iv = node_forge.util.createBuffer('\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00');
-    const outBuf = node_forge.util.createBuffer();
-    const cipher = node_forge.aes.startDecrypting(key, iv, outBuf, 'CBC');
-    // The library may create its own output buffer; ensure we get a buffer object.
-    assert.ok(cipher.output);
-    assert.ok(typeof cipher.output === 'object');
+  it('forge.aes.Algorithm constructor – mode object verification', function () {
+    const alg = new node_forge.aes.Algorithm('AES-128-ECB', node_forge.cipher.modes.ecb);
+    assert.strictEqual(alg.mode.blockSize, 16, 'mode.blockSize must be 16 bytes');
+    assert.strictEqual(typeof alg.mode.cipher.encrypt, 'function');
+    assert.strictEqual(typeof alg.mode.cipher.decrypt, 'function');
   });
 
-  it('constructor – invalid mode argument (null) throws TypeError', function () {
+  it('forge.aes.Algorithm constructor – invalid mode argument', function () {
+    // null as mode factory
     assert.throws(() => {
-      // eslint-disable-next-line no-new
-      new Algorithm('AES-ECB', null);
+      new node_forge.aes.Algorithm('AES-128-ECB', null);
     }, TypeError);
-  });
 
-  it('initialize – options null throws TypeError', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
+    // plain object (not a constructor)
     assert.throws(() => {
-      alg.initialize(null);
+      new node_forge.aes.Algorithm('AES-256-CBC', {});
     }, TypeError);
-  });
 
-  it('initialize – options undefined throws TypeError', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
+    // constructor that deliberately throws
+    const BadMode = function () {
+      throw new Error('Mode init failed');
+    };
     assert.throws(() => {
-      alg.initialize(undefined);
-    }, TypeError);
+      new node_forge.aes.Algorithm('AES-192-CFB', BadMode);
+    }, /Mode init failed/);
   });
-
-  it('initialize – numeric key throws TypeError', function () {
-    const DummyModeECB = evalDummyMode(
-      "function DummyModeECB(opts){this.blockSize=opts.blockSize;this.cipher=opts.cipher;this.name='ECB';}"
-    );
-    const alg = new Algorithm('AES-ECB', DummyModeECB);
-    assert.throws(() => {
-      alg.initialize({key: 12345678, decrypt: false});
-    }, TypeError);
-  });
-
-  // The test for non‑numeric array elements was adjusted above.
 });

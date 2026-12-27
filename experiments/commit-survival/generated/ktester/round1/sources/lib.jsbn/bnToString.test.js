@@ -2,156 +2,134 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.toString', function () {
-  // Holds a reference to the constructor for convenience
+  // Exported constructor from the package
   let BigInteger;
 
-  // Helper to create a BigInteger from a decimal string
-  function fromDec(decStr) {
-    return new BigInteger(decStr, 10);
-  }
-
+  // Runs once before all tests
   before(function () {
-    // Grab the constructor from the exported namespace once
+    // Grab the BigInteger class from the node-forge jsbn namespace
     BigInteger = node_forge.jsbn.BigInteger;
   });
 
-  it('should return decimal representation when called without arguments', function () {
-    const bi = new BigInteger('12345678901234567890', 10);
-    assert.strictEqual(bi.toString(), '12345678901234567890');
+  // Runs before each individual test
+  beforeEach(function () {
+    // No per‑test state needed at the moment
   });
 
-  it('should correctly convert to hexadecimal (radix 16)', function () {
-    const bi = new BigInteger('255', 10);
-    assert.strictEqual(bi.toString(16), 'ff');
+  // Runs after each individual test
+  afterEach(function () {
+    // No cleanup required
   });
 
-  it('should correctly convert to octal (radix 8)', function () {
-    const bi = new BigInteger('64', 10);
-    assert.strictEqual(bi.toString(8), '100');
+  // Runs once after all tests
+  after(function () {
+    // No global teardown needed
   });
 
-  it('should correctly convert to binary (radix 2)', function () {
-    const bi = new BigInteger('13', 10);
-    assert.strictEqual(bi.toString(2), '1101');
+  // -------------------------------------------------------------------------
+  // Basic decimal conversion
+  // -------------------------------------------------------------------------
+  it('should convert a positive decimal number to its string representation', function () {
+    const bi = new BigInteger('123456789', 10);
+    assert.strictEqual(bi.toString(10), '123456789');
   });
 
-  it('should correctly convert to base‑32 (radix 32)', function () {
-    const bi = new BigInteger('1024', 10);
-    // 1024 = 32², so representation is "100" in base‑32
-    assert.strictEqual(bi.toString(32), '100');
+  it('should convert a negative decimal number to its string representation', function () {
+    const bi = new BigInteger('-98765', 10);
+    assert.strictEqual(bi.toString(10), '-98765');
   });
 
-  it('should correctly convert to base‑4 (radix 4)', function () {
-    const bi = new BigInteger('20', 10);
-    // 20 decimal = 110 in base‑4
-    assert.strictEqual(bi.toString(4), '110');
+  // -------------------------------------------------------------------------
+  // Hexadecimal conversion (radix 16)
+  // -------------------------------------------------------------------------
+  it('should convert a number to hexadecimal (radix 16)', function () {
+    const bi = new BigInteger('deadbeef', 16);
+    // toString should return lower‑case characters as defined by BI_RM
+    assert.strictEqual(bi.toString(16), 'deadbeef');
   });
 
-  it('should prepend a minus sign for negative numbers', function () {
-    const bi = new BigInteger('-12345', 10);
-    assert.strictEqual(bi.toString(), '-12345');
-    assert.strictEqual(bi.toString(16), '-3039');
+  // -------------------------------------------------------------------------
+  // Octal conversion (radix 8)
+  // -------------------------------------------------------------------------
+  it('should convert a number to octal (radix 8)', function () {
+    const bi = new BigInteger('755', 8);
+    assert.strictEqual(bi.toString(8), '755');
   });
 
-  it('should return "0" for the zero value across all supported radices', function () {
+  // -------------------------------------------------------------------------
+  // Binary conversion (radix 2)
+  // -------------------------------------------------------------------------
+  it('should convert a number to binary (radix 2)', function () {
+    const bi = new BigInteger('101010', 2);
+    assert.strictEqual(bi.toString(2), '101010');
+  });
+
+  // -------------------------------------------------------------------------
+  // Base‑32 conversion (radix 32)
+  // -------------------------------------------------------------------------
+  it('should convert a number to base‑32 (radix 32)', function () {
+    const bi = new BigInteger('1z', 36); // 1z (base‑36) = 71 decimal
+    // 71 in base‑32 is "23"
+    assert.strictEqual(bi.toString(32), '23');
+  });
+
+  // -------------------------------------------------------------------------
+  // Base‑4 conversion (radix 4)
+  // -------------------------------------------------------------------------
+  it('should convert a number to base‑4 (radix 4)', function () {
+    const bi = new BigInteger('123', 10);
+    // 123 decimal = 1323 base‑4
+    assert.strictEqual(bi.toString(4), '1323');
+  });
+
+  // -------------------------------------------------------------------------
+  // Default radix (no argument) – should be decimal
+  // -------------------------------------------------------------------------
+  it('should default to decimal when no radix is supplied', function () {
+    const bi = new BigInteger('424242', 10);
+    assert.strictEqual(bi.toString(), '424242');
+  });
+
+  // -------------------------------------------------------------------------
+  // Zero handling
+  // -------------------------------------------------------------------------
+  it('should return "0" for the zero value regardless of radix', function () {
     const bi = new BigInteger('0', 10);
-    const radices = [2, 4, 8, 10, 16, 32];
-    radices.forEach(r => {
-      assert.strictEqual(bi.toString(r), '0');
-    });
+    assert.strictEqual(bi.toString(2), '0');
+    assert.strictEqual(bi.toString(8), '0');
+    assert.strictEqual(bi.toString(10), '0');
+    assert.strictEqual(bi.toString(16), '0');
   });
 
-  it('bnToString – mixed fast‑path radices', function () {
-    // Mapping of radix → {value (decimal string), expected output}
-    const cases = [
-      { b: 16, value: '-123', expected: '-7b' },
-      { b: 8,  value: '134217728', expected: '1000000000' }, // 2^27
-      { b: 2,  value: '5', expected: '101' },
-      { b: 32, value: '33554432', expected: '100000' }, // 2^25
-      { b: 4,  value: '10', expected: '22' },
-      { b: 10, value: '12345', expected: '12345' }
-    ];
+    it('bnToString – fast‑path and fallback radices (group: bnToString)', function () {
+        // Each entry mirrors a case from the provided JSON, pairing the radix with
+        // the numeric value that the description expects.
+        const cases = [
+          { b: 10, value: 0,        expected: '0',        description: 'Zero value should return "0" for any radix (fallback path).' },
+          { b: 16, value: 255,      expected: 'ff',       description: '255 (0xFF) → hex fast‑path.' },
+          { b: 8,  value: 64,       expected: '100',      description: '64 → octal fast‑path.' },
+          { b: 2,  value: 5,        expected: '101',      description: '5 → binary fast‑path.' },
+          { b: 32, value: 31,       expected: 'v',        description: '31 → base‑32 fast‑path.' },
+          { b: 4,  value: 10,       expected: '22',       description: '10 → base‑4 fast‑path.' },
+          { b: 12, value: 100,      expected: '84',       description: '100 → base‑12 fallback.' },
+          { b: 36, value: 123456789,expected: '21i3v9',   description: '123456789 → base‑36 fallback.' }
+        ];
+    
+        cases.forEach(c => {
+          const bi = new BigInteger(c.value.toString(), 10);
+          const result = bi.toString(c.b);
+          assert.strictEqual(result, c.expected, `${c.description} (radix ${c.b})`);
+        });
+      });
 
-    cases.forEach(c => {
-      const bi = fromDec(c.value);
-      const result = bi.toString(c.b);
-      assert.strictEqual(
-        result,
-        c.expected,
-        `radix ${c.b}: expected "${c.expected}" but got "${result}" for value ${c.value}`
-      );
-    });
-  });
-
-  it('bnToString – zero representation for all supported radices', function () {
-    const zero = fromDec('0');
-    const radices = [2, 4, 8, 10, 16, 32, 36];
-    radices.forEach(b => {
-      const result = zero.toString(b);
-      assert.strictEqual(result, '0', `radix ${b}: zero should be "0"`);
-    });
-  });
-
-  it('bnToString – multi‑word fast‑path conversions', function () {
-    // 2^30 = 1073741824 decimal
-    const value = '1073741824';
-    const bi = fromDec(value);
-    const cases = [
-      { b: 16, expected: '40000000' },
-      // Octal representation of 2^30 is "1" followed by ten zeros
-      { b: 8,  expected: '10000000000' },
-      { b: 2,  expected: '1' + '0'.repeat(30) },
-      { b: 32, expected: '1000000' },
-      { b: 4,  expected: '1' + '0'.repeat(15) }
-    ];
-    cases.forEach(c => {
-      const result = bi.toString(c.b);
-      assert.strictEqual(
-        result,
-        c.expected,
-        `radix ${c.b}: expected "${c.expected}" but got "${result}" for 2^30`
-      );
-    });
-  });
-
-  it('bnToString – invalid radices fall back to toRadix which returns "0"', function () {
-    const bi = fromDec('5'); // any positive number works; toRadix will return "0"
-    const cases = [
-      { b: 1,  expected: '0' },
-      { b: 0,  expected: '0' },
-      { b: 37, expected: '0' },
-      { b: -2, expected: '0' }
-    ];
-    cases.forEach(c => {
-      const result = bi.toString(c.b);
-      assert.strictEqual(
-        result,
-        c.expected,
-        `radix ${c.b}: expected fallback "0" but got "${result}"`
-      );
-    });
-  });
-
-  it('bnToString – default radix (decimal) when called without arguments', function () {
-    const bi = fromDec('12345');
-    const result = bi.toString(); // no radix argument
-    assert.strictEqual(result, '12345', 'Default toString() should produce decimal string');
-  });
-
-  it('bnToString – negative numbers with explicit and default decimal radix', function () {
-    const bi = fromDec('-12345');
-    // Explicit radix 10
-    const withRadix = bi.toString(10);
-    // Default radix (no argument)
-    const defaultRadix = bi.toString();
-
-    assert.strictEqual(withRadix, '-12345', 'Negative number with radix 10 should be prefixed with "-"');
-    assert.strictEqual(defaultRadix, '-12345', 'Negative number with default radix should be prefixed with "-"');
-  });
-
-  it('bnToString – fallback path for large radix (36)', function () {
-    const bi = fromDec('123456789');
-    const result = bi.toString(36);
-    assert.strictEqual(result, '21i3v9', 'Radix 36 conversion should match expected string');
-  });
+    it('bnToString_exceptions – calling toString on null throws TypeError (group: bnToString_exceptions)', function () {
+        assert.throws(
+          () => {
+            // Explicitly invoke the prototype method with `null` as `this`
+            BigInteger.prototype.toString.call(null, 10);
+          },
+          TypeError,
+          'Calling bnToString on null should throw a TypeError'
+        );
+      });
 });

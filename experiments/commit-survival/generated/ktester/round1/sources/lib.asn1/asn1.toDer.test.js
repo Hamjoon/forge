@@ -1,129 +1,112 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-const asn1 = node_forge.asn1;
-const util = node_forge.util;
-
-/**
- * Helper that returns a hex string for a forge ByteStringBuffer.
- */
-function bufHex(buf) {
-  return util.bytesToHex(buf.getBytes());
-}
-
-/**
- * Helper that creates a DER‑encoded buffer from an ASN.1 object and returns
- * its hex representation.
- */
-function derHex(obj) {
-  return bufHex(asn1.toDer(obj));
-}
-
 describe('asn1.toDer', function () {
-  // No global state is required for these tests, but the hooks are kept
-  // for completeness and future extensions.
-  before(function () { /* nothing to do */ });
-  beforeEach(function () { /* nothing to do */ });
-  afterEach(function () { /* nothing to do */ });
-  after(function () { /* nothing to do */ });
+  // No special global setup required for these tests
+  before(function () { });
+  beforeEach(function () { });
+  afterEach(function () { });
+  after(function () { });
 
-  it('should encode a simple INTEGER correctly', function () {
-    // INTEGER value 0x01
-    const intObj = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.INTEGER,
+  /**
+   * Helper to convert a DER buffer to a hex string for easy comparison.
+   */
+  function derHex(buf) {
+    // forge.util.createBuffer returns a Buffer-like object with .bytes()
+    // but toHex we can use bytesToHex directly.
+    return node_forge.util.bytesToHex(buf.getBytes());
+  }
+
+  it('should encode INTEGER with minimal encoding (strip leading zero)', function () {
+    // value = 0x00 0x01 (positive integer with leading zero)
+    const intVal = String.fromCharCode(0x00, 0x01);
+    const intObj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.INTEGER,
       false,
-      '\x01' // raw bytes for the integer value
+      intVal
     );
 
-    const hex = derHex(intObj);
-    // Tag 0x02, length 0x01, value 0x01
-    assert.strictEqual(hex, '020101');
+    const der = node_forge.asn1.toDer(intObj);
+    // Expected DER: 0x02 0x01 0x01
+    const expectedHex = '020101';
+    assert.strictEqual(derHex(der), expectedHex);
   });
 
-  it('should strip unnecessary leading 0x00 from INTEGER encoding', function () {
-    // INTEGER value 0x00 0x01 (leading zero is not needed for positive integer)
-    const intObj = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.INTEGER,
+  it('should encode a composed BIT STRING containing a BOOLEAN child', function () {
+    // BOOLEAN true child
+    const boolVal = String.fromCharCode(0xFF); // true = 0xFF
+    const boolObj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.BOOLEAN,
       false,
-      '\x00\x01'
+      boolVal
     );
 
-    const hex = derHex(intObj);
-    // Expected DER: tag 0x02, length 0x01, value 0x01 (leading 0x00 removed)
-    assert.strictEqual(hex, '020101');
-  });
-
-  it('should encode a BIT STRING that contains a composed INTEGER', function () {
-    // Child INTEGER (value 0x05)
-    const childInt = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.INTEGER,
-      false,
-      '\x05'
+    // BIT STRING composed (value is an array of children)
+    const bitStringObj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.BITSTRING,
+      false,               // not constructed
+      [boolObj]            // composed because value is an array
     );
 
-    // Parent BIT STRING, composed, containing the child INTEGER.
-    // The BIT STRING itself is NOT constructed (constructed flag false) but
-    // its value is an array, so toDer will treat it as composed.
-    const bitString = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.BITSTRING,
-      false,
-      [childInt] // composed value
-    );
-
-    const hex = derHex(bitString);
+    const der = node_forge.asn1.toDer(bitStringObj);
     // Expected DER:
-    //   Tag: 0x03 (BIT STRING)
-    //   Length: 1 (unused bits byte) + child DER length (3)
-    //   Value: 0x00 (no unused bits) + child DER (02 01 05)
-    // => 03 04 00 02 01 05
-    assert.strictEqual(hex, '030400020105');
+    // Tag 0x03, Length 0x04, Unused bits 0x00, then BOOLEAN DER (01 01 FF)
+    const expectedHex = '0304000101ff';
+    assert.strictEqual(derHex(der), expectedHex);
   });
 
-  it('should encode a BMPSTRING with correct UTF‑16BE encoding', function () {
-    // BMPSTRING "AB"
-    const bmpObj = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.BMPSTRING,
+  it('should encode BMPSTRING correctly (2‑byte per character)', function () {
+    const bmpVal = 'AB'; // characters A (0x41) and B (0x42)
+    const bmpObj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.BMPSTRING,
       false,
-      'AB' // JavaScript string; each char will be turned into two bytes
+      bmpVal
     );
 
-    const hex = derHex(bmpObj);
-    // Tag 0x1E (BMPSTRING), length 0x04, value: 00 41 00 42
-    assert.strictEqual(hex, '1e0400410042');
+    const der = node_forge.asn1.toDer(bmpObj);
+    // Expected DER: Tag 0x1E, Length 0x04, Value 00 41 00 42
+    const expectedHex = '1e0400410042';
+    assert.strictEqual(derHex(der), expectedHex);
   });
 
-  it('should encode a constructed SEQUENCE of two INTEGERs', function () {
-    const int1 = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.INTEGER,
+  it('should use bitStringContents directly when unchanged', function () {
+    // raw bit string contents (4 bytes)
+    const raw = 'abcd'; // ascii 0x61 0x62 0x63 0x64
+    const bitStringObj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.BITSTRING,
       false,
-      '\x01'
-    );
-    const int2 = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.INTEGER,
+      '' // value is ignored when bitStringContents is present
+    , { bitStringContents: raw });
+
+    const der = node_forge.asn1.toDer(bitStringObj);
+    // Expected DER: Tag 0x03, Length 0x04, then raw bytes
+    const expectedHex = '030461626364';
+    assert.strictEqual(derHex(der), expectedHex);
+  });
+
+  it('should produce long‑form length encoding for values > 127 bytes', function () {
+    // Create a 130‑byte OCTETSTRING (type 0x04)
+    const longVal = 'a'.repeat(130); // 130 bytes of 0x61
+    const octetObj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.OCTETSTRING,
       false,
-      '\x02'
+      longVal
     );
 
-    const seq = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.SEQUENCE,
-      true,               // constructed flag true for SEQUENCE
-      [int1, int2]       // composed children
-    );
+    const der = node_forge.asn1.toDer(octetObj);
+    // Expected start: Tag 0x04, Length 0x81 0x82 (130 = 0x82, long form with 1 length byte)
+    const derBytes = der.getBytes(); // raw string
+    const firstThree = node_forge.util.bytesToHex(derBytes.slice(0, 3));
+    const expectedStart = '048182';
+    assert.strictEqual(firstThree, expectedStart);
 
-    const hex = derHex(seq);
-    // Expected DER:
-    //   Tag: 0x30 (UNIVERSAL | SEQUENCE, constructed)
-    //   Length: length of children (3+3 = 6)
-    //   Value: 02 01 01 02 01 02
-    // => 30 06 02 01 01 02 01 02
-    assert.strictEqual(hex, '3006020101020102');
+    // Verify total length matches expectation (1 tag + 2 length bytes + 130 value bytes)
+    assert.strictEqual(derBytes.length, 1 + 2 + 130);
   });
 });

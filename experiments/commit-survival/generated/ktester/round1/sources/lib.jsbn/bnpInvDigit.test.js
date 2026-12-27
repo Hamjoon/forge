@@ -1,231 +1,91 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-const forge = require('node-forge');
-const BigInteger = forge.jsbn.BigInteger;
+describe('jsbn.BigInteger.prototype.invDigit', function () {
+  // Shared references to the constructor and some internal constants
+  let BigInteger;
+  let DB;
+  let DV;
 
-// Helper to compute the expected value of invDigit for an odd integer x
-function expectedInvDigit(x, DV) {
-  // Compute modular inverse of x modulo DV (x is odd, DV is a power of two)
-  // Using extended Euclidean algorithm (works with JS safe integers because DV = 2^28)
-  let a = x, m = DV;
-  let m0 = m, y = 0, inv = 1;
-
-  while (a > 1) {
-    const q = Math.floor(a / m);
-    const t = m;
-
-    // m is remainder now, process same as Euclid's algo
-    m = a % m;
-    a = t;
-    const tmp = y;
-    y = inv - q * y;
-    inv = tmp;
+  // Helper to create a BigInteger from a native number without triggering the
+  // rng‑dependent `fromNumber` path (which requires a random generator).  By
+  // passing a decimal string the constructor uses `fromString` instead.
+  function bigIntFromNumber(num) {
+    return new BigInteger(num.toString(10));
   }
 
-  // Make sure inv is positive
-  if (inv < 0) inv += m0;
-
-  // The method returns the *negative* inverse modulo DV
-  // i.e. (-inv) mod DV == DV - inv (since inv > 0)
-  return DV - inv;
-}
-
-describe('jsbn.BigInteger.prototype.invDigit', function () {
-  // Retrieve the modulus value used by the implementation (2^dbits)
-  const DV = node_forge.jsbn.BigInteger.prototype.DV;
-
-  it('should return 0 for a zero BigInteger (t < 1)', function () {
-    const bi = new node_forge.jsbn.BigInteger('0', 10);
-    const result = bi.invDigit();
-    assert.strictEqual(result, 0);
+  before(function () {
+    // Grab the constructor from the exported namespace
+    BigInteger = node_forge.jsbn.BigInteger;
+    // DB = bits per digit, DV = 2^DB (the modulus used by invDigit)
+    DB = BigInteger.prototype.DB;
+    DV = BigInteger.prototype.DV;
   });
 
-  it('should return 0 for an even BigInteger', function () {
-    const bi = new node_forge.jsbn.BigInteger('2', 10);
+  it('should return 0 for a zero value (t < 1)', function () {
+    const bi = bigIntFromNumber(0);
     const result = bi.invDigit();
-    assert.strictEqual(result, 0);
+    assert.strictEqual(result, 0, 'invDigit(0) should be 0');
   });
 
-  it('should return the correct negative inverse for odd values (1)', function () {
-    const bi = new node_forge.jsbn.BigInteger('1', 10);
+  it('should return 0 for an even value', function () {
+    const bi = bigIntFromNumber(2); // even number
     const result = bi.invDigit();
-    const expected = expectedInvDigit(1, DV);
-    assert.strictEqual(result, expected);
+    assert.strictEqual(result, 0, 'invDigit(even) should be 0');
   });
 
-  it('should return the correct negative inverse for odd values (3)', function () {
-    const bi = new node_forge.jsbn.BigInteger('3', 10);
-    const result = bi.invDigit();
-    const expected = expectedInvDigit(3, DV);
-    assert.strictEqual(result, expected);
+  it('should return the correct negative inverse for odd value 1', function () {
+    const bi = bigIntFromNumber(1);
+    const inv = bi.invDigit(); // this is the negative inverse
+    // For x = 1, the modular inverse y = 1, so the method returns DV - 1
+    const expected = DV - 1;
+    assert.strictEqual(inv, expected, 'invDigit(1) should be DV-1');
+    // Verify the definition: (x * (DV - inv)) % DV === 1
+    const check = (1 * (DV - inv)) % DV;
+    assert.strictEqual(check, 1);
   });
 
-  it('should return the correct negative inverse for odd values (5)', function () {
-    const bi = new node_forge.jsbn.BigInteger('5', 10);
-    const result = bi.invDigit();
-    const expected = expectedInvDigit(5, DV);
-    assert.strictEqual(result, expected);
+  // Helper to test arbitrary odd numbers
+  function testOddValue(val) {
+    const bi = bigIntFromNumber(val);
+    const inv = bi.invDigit();
+
+    // inv should be a non‑negative integer less than DV
+    assert.ok(Number.isInteger(inv), 'invDigit should return an integer');
+    assert.ok(inv >= 0 && inv < DV, 'invDigit result out of range');
+
+    // invDigit works on the *least‑significant digit* of the number,
+    // i.e. on val modulo DV.
+    const lowDigit = val % DV; // same as the digit that invDigit used
+    // Compute the positive inverse y = (DV - inv) mod DV
+    const y = (DV - inv) % DV;
+    // Verify that y is indeed the modular inverse of the low digit modulo DV
+    const prod = (lowDigit * y) % DV;
+    assert.strictEqual(prod, 1, `modular inverse check failed for ${val}`);
+  }
+
+  it('should compute correct negative inverse for a set of odd numbers', function () {
+    const oddSamples = [
+      3, 5, 7, 9, 11, 13, 15, 17,
+      31, 12345, 0x7fffffff // 2147483647 in decimal
+    ];
+    oddSamples.forEach(testOddValue);
   });
 
-  it('should return the correct negative inverse for a larger odd value (12345)', function () {
-    const bi = new node_forge.jsbn.BigInteger('12345', 10);
+  it('should return 0 when the number has no digits (t < 1)', function () {
+    // new BigInteger('0') results in t === 0, which triggers the early‑return.
+    const bi = bigIntFromNumber(0);
     const result = bi.invDigit();
-    const expected = expectedInvDigit(12345, DV);
-    assert.strictEqual(result, expected);
+    assert.strictEqual(result, 0, 'invDigit should return 0 for t < 1');
   });
 
-  it('should always return a value in the range [0, DV)', function () {
-    const odds = [1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095];
-    odds.forEach(num => {
-      const bi = new node_forge.jsbn.BigInteger(String(num), 10);
+  it('should return 0 for an even value (including 0)', function () {
+    // Even numbers have the least‑significant bit cleared, so invDigit must be 0.
+    const evenValues = [0, 2, 4, 10, 123456];
+    evenValues.forEach(val => {
+      const bi = bigIntFromNumber(val);
       const result = bi.invDigit();
-      assert.ok(result >= 0 && result < DV, `Result ${result} out of range for ${num}`);
+      assert.strictEqual(result, 0, `invDigit(${val}) should be 0`);
     });
-  });
-
-  it('Zero‑length bigint (t == 0) → returns 0', function () {
-    // `BigInteger.ZERO` has t == 0
-    const bi = BigInteger.ZERO;
-    const result = bi.invDigit();
-    assert.strictEqual(result, 0);
-  });
-
-  it('Even digit (2) → returns 0', function () {
-    const bi = new BigInteger('2', 10);
-    const result = bi.invDigit();
-    assert.strictEqual(result, 0);
-  });
-
-  it('Odd digit 1 → returns DV‑1', function () {
-    const bi = new BigInteger('1', 10);
-    const result = bi.invDigit();
-    const expected = expectedInvDigit(1, DV);
-    assert.strictEqual(result, expected);
-  });
-
-  it('Odd digit 3 → returns negative inverse of 3', function () {
-    const bi = new BigInteger('3', 10);
-    const result = bi.invDigit();
-    const expected = expectedInvDigit(3, DV);
-    assert.strictEqual(result, expected);
-  });
-
-  it('Odd digit 5 → returns negative inverse of 5', function () {
-    const bi = new BigInteger('5', 10);
-    const result = bi.invDigit();
-    const expected = expectedInvDigit(5, DV);
-    assert.strictEqual(result, expected);
-  });
-
-  it('Larger odd value 12345 → returns correct negative inverse', function () {
-    const bi = new BigInteger('12345', 10);
-    const result = bi.invDigit();
-    const expected = expectedInvDigit(12345, DV);
-    assert.strictEqual(result, expected);
-  });
-
-  it('Result is always within [0, DV)', function () {
-    const odds = [1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095];
-    odds.forEach(num => {
-      const bi = new BigInteger(String(num), 10);
-      const result = bi.invDigit();
-      assert.ok(
-        result >= 0 && result < DV,
-        `Result ${result} out of range for ${num}`
-      );
-    });
-  });
-
-  it('LS digit 3 (odd), higher digit ignored → correct negative inverse', function () {
-    const b = new BigInteger(null);
-    b.DV = 1 << 28;
-    b.DB = 28;
-    b.t = 2;
-    b.data[0] = 3;          // least‑significant digit (odd)
-    b.data[1] = 0xdeadbe;   // higher digit – should be ignored
-    const result = b.invDigit();
-    const expected = expectedInvDigit(3, b.DV);
-    assert.strictEqual(result, expected);
-  });
-
-  it('LS digit 2 (even) → returns 0 even though higher digit is odd', function () {
-    const b = new BigInteger(null);
-    b.DV = 1 << 28;
-    b.DB = 28;
-    b.t = 2;
-    b.data[0] = 2;          // even LS digit
-    b.data[1] = 3;          // odd higher digit (ignored)
-    const result = b.invDigit();
-    assert.strictEqual(result, 0);
-  });
-
-  it('fromInt(-3) → works on two‑s complement representation', function () {
-    const b = new BigInteger(null);
-    b.DV = 1 << 28;
-    b.DB = 28;
-    b.fromInt(-3); // stores DV-3 in data[0]
-    const result = b.invDigit();
-    const expected = expectedInvDigit(b.data[0], b.DV);
-    assert.strictEqual(result, expected);
-  });
-
-  it('DB=2, DV=4, LS digit 1 → returns DV‑1 (3)', function () {
-    const b = new BigInteger(null);
-    b.DB = 2;
-    b.DV = 1 << 2; // 4
-    b.t = 1;
-    b.data[0] = 1;
-    const result = b.invDigit();
-    const expected = expectedInvDigit(1, b.DV);
-    assert.strictEqual(result, expected);
-  });
-
-  it('DB=2, DV=4, LS digit 3 → returns DV‑inv(3) = 1', function () {
-    const b = new BigInteger(null);
-    b.DB = 2;
-    b.DV = 1 << 2; // 4
-    b.t = 1;
-    b.data[0] = 3;
-    const result = b.invDigit();
-    const expected = expectedInvDigit(3, b.DV);
-    assert.strictEqual(result, expected);
-  });
-
-  // Updated expectations: the implementation throws a TypeError when called with
-  // a null or undefined `this` value because it tries to access `this.data[0]`.
-  // The test now asserts that a TypeError is thrown.
-  it('Calling with null context → throws TypeError', function () {
-    assert.throws(
-      () => {
-        BigInteger.prototype.invDigit.call(null);
-      },
-      TypeError
-    );
-  });
-
-  it('Calling with undefined context → throws TypeError', function () {
-    assert.throws(
-      () => {
-        BigInteger.prototype.invDigit.call(undefined);
-      },
-      TypeError
-    );
-  });
-
-  it('Plain object missing `data` array → TypeError', function () {
-    const o = { t: 1, DV: 1 << 28, DB: 28 };
-    assert.throws(
-      () => {
-        BigInteger.prototype.invDigit.call(o);
-      },
-      TypeError
-    );
-  });
-
-  it('Object missing `DV` property → returns 0 (no TypeError)', function () {
-    const o = { t: 1, data: [2], DB: 28 };
-    const result = BigInteger.prototype.invDigit.call(o);
-    assert.strictEqual(result, 0);
   });
 });

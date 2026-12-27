@@ -2,98 +2,73 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('cipher.modes.gcm.prototype.tableMultiply', function () {
-  let gcmMode;   // zero‑subkey instance (dummy cipher)
-  let gcmZero;   // alias for the zero‑subkey instance
-  let gcmConst;  // non‑zero‑subkey instance (constant cipher)
-
-  // a very small dummy block cipher – just copies the input block to output
-  const dummyCipher = {
-    encrypt: function (input, output) {
-      // `input` is an array of 4 32‑bit integers, `output` is a pre‑allocated array
-      for (let i = 0; i < 4; ++i) {
-        output[i] = input[i];
+  // a very small mock block‑cipher that simply copies its input to the output
+  // (so the hash subkey becomes all‑zeroes and the generated tables are
+  // all zeroes as well)
+  function MockCipher() {
+    this.encrypt = function (inBlock, outBlock) {
+      for (let i = 0; i < inBlock.length; ++i) {
+        outBlock[i] = inBlock[i];
       }
-    },
-    decrypt: function () {
-      // not used in this test
-    }
-  };
+    };
+  }
 
-  // a simple cipher that always returns a fixed, non‑zero block when encrypting
-  const constCipher = {
-    encrypt: function (input, output) {
-      // the input is ignored; we always output the same subkey
-      const subkey = [0x01234567, 0x89abcdef, 0xfedcba98, 0x76543210];
-      for (let i = 0; i < 4; ++i) {
-        output[i] = subkey[i];
-      }
-    },
-    decrypt: function () {
-      // not used in this test
-    }
-  };
+  let gcm; // the GCM mode instance under test
 
   before(function () {
-    // GCM instance with a zero hash subkey (dummy cipher)
-    gcmMode = new node_forge.cipher.modes.gcm({ cipher: dummyCipher });
-    gcmMode.start({ iv: '123456789012' });
-    gcmZero = gcmMode; // alias for readability in later tests
+    // nothing to do globally
+  });
 
-    // GCM instance with a non‑zero hash subkey (constant cipher)
-    gcmConst = new node_forge.cipher.modes.gcm({ cipher: constCipher });
-    gcmConst.start({ iv: '123456789012' });
+  beforeEach(function () {
+    // create a new GCM instance with the mock cipher for every test
+    const mockCipher = new MockCipher();
+    gcm = new node_forge.cipher.modes.gcm({ cipher: mockCipher });
+
+    // start the mode – any 96‑bit IV works; use a zero IV for simplicity
+    const zeroIv = '\0'.repeat(12); // 12‑byte (96‑bit) IV as a string
+    gcm.start({ iv: zeroIv });
+  });
+
+  afterEach(function () {
+    // clean up the instance reference
+    gcm = null;
+  });
+
+  after(function () {
+    // nothing to clean up globally
   });
 
   it('should return a zero block when the hash subkey is zero', function () {
-    // With the dummy cipher the hash subkey (H) becomes [0,0,0,0],
-    // therefore every entry of the pre‑computed table is zero.
-    // Any input to tableMultiply must therefore yield [0,0,0,0].
-
-    const inputBlock = [0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00];
-    const result = gcmMode.tableMultiply(inputBlock);
-
-    // Expect a 4‑element array of zeros
+    // With the mock cipher the hash subkey is [0,0,0,0],
+    // therefore every entry in the pre‑computed table is zero.
+    // Any input to tableMultiply must yield a zero block.
+    const x = [0xffffffff, 0x12345678, 0xdeadbeef, 0x0];
+    const result = gcm.tableMultiply(x);
     assert.deepStrictEqual(result, [0, 0, 0, 0]);
   });
 
-  it('should always produce a zero block regardless of input (zero subkey)', function () {
-    const testVectors = [
-      [0, 0, 0, 0],
-      [0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff],
-      [0xdeadbeef, 0xcafebabe, 0x01234567, 0x89abcdef]
-    ];
-
-    testVectors.forEach(vec => {
-      const out = gcmZero.tableMultiply(vec);
-      assert.deepStrictEqual(out, [0, 0, 0, 0], `Failed for input ${vec}`);
-    });
+  it('should always produce a 4‑element array', function () {
+    const x = [0, 0, 0, 0];
+    const result = gcm.tableMultiply(x);
+    assert.strictEqual(Array.isArray(result), true);
+    assert.strictEqual(result.length, 4);
   });
 
-  it('should return zero block when multiplying the zero vector (non‑zero subkey)', function () {
-    const zeroVec = [0, 0, 0, 0];
-    const result = gcmConst.tableMultiply(zeroVec);
-    assert.deepStrictEqual(result, [0, 0, 0, 0]);
-  });
-
-  it('should match the generic multiply implementation for arbitrary inputs', function () {
-    // A selection of diverse input vectors
-    const testVectors = [
-      [0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff],
-      [0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00],
-      [0xdeadbeef, 0xcafebabe, 0x01234567, 0x89abcdef],
-      [0x00000001, 0x00000000, 0x00000000, 0x00000000],
-      [0x12345678, 0x9abcdef0, 0x0fedcba9, 0x87654321]
-    ];
-
-    testVectors.forEach(vec => {
-      // Expected value using the generic (slow) multiply method
-      const expected = gcmConst.multiply(vec, gcmConst._hashSubkey);
-      const actual = gcmConst.tableMultiply(vec);
-      assert.deepStrictEqual(
-        actual,
-        expected,
-        `tableMultiply mismatch for input ${vec}`
-      );
-    });
-  });
+    it('should throw TypeError for invalid inputs', function () {
+        // 1. Input array shorter than 4 elements.
+        assert.throws(() => {
+          gcm.tableMultiply([0xffffffff]); // only 1 element
+        }, TypeError, 'Expected TypeError for short input array');
+    
+        // 2. Instance not initialized via start (this._m is undefined).
+        const unstartedGcm = new node_forge.cipher.modes.gcm({ cipher: new MockCipher() });
+        assert.throws(() => {
+          unstartedGcm.tableMultiply([0, 0, 0, 0]);
+        }, TypeError, 'Expected TypeError when _m is undefined');
+    
+        // 3. Non‑numeric element in the input array.
+        assert.throws(() => {
+          gcm.tableMultiply(['a', 0, 0, 0]);
+        }, TypeError, 'Expected TypeError for non‑numeric array element');
+      });
 });

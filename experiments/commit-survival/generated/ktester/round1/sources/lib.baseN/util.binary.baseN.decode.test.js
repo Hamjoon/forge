@@ -1,333 +1,273 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/**
- * Helper to normalize the result of `decode` to a Uint8Array.
- * The Forge implementation may return a Buffer (Node) or a Uint8Array.
- */
-function toUint8Array(value) {
-  if (value instanceof Uint8Array) {
-    return value;
-  }
-  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) {
-    return new Uint8Array(value);
-  }
-  return undefined;
-}
-
 describe('util.binary.baseN.decode', function () {
-  // Sample data used across tests
-  let sampleBytes;
-  let alphabet;
+  // A simple alphabet (base‑16) that is easy to reason about.
+  const HEX_ALPHABET = '0123456789abcdef';
+
+  // Helper to create a Uint8Array from a regular array of numbers.
+  function toUint8(arr) {
+    return new Uint8Array(arr);
+  }
+
+  // Helper to convert a Buffer or Uint8Array (or plain array) to a Uint8Array.
+  function toUint8Array(input) {
+    if (input instanceof Uint8Array) {
+      return input;
+    }
+    if (typeof Buffer !== 'undefined' && Buffer.isBuffer(input)) {
+      return Uint8Array.from(input);
+    }
+    // Fallback – treat as array‑like.
+    return new Uint8Array(input);
+  }
+
+  // Helper to compare two Uint8Arrays (or Buffers) for equality.
+  function arraysEqual(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; ++i) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
 
   before(function () {
-    // Initialise a Uint8Array with a few leading zero bytes
-    sampleBytes = new Uint8Array([0, 0, 1, 2, 3, 255, 0, 128]);
-    // Use the Bitcoin base58 alphabet – a common, well‑known alphabet
-    alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    // No global setup required for these tests.
   });
 
   beforeEach(function () {
-    // No per‑test state required at the moment
+    // Ensure the reverse‑alphabet cache is cleared between tests so that
+    // each test works with a fresh state. The cache lives inside the
+    // module as a private variable, but we can reset it by re‑requiring the
+    // module through node‑forge (which recreates the internal state).
+    delete require.cache[require.resolve('node-forge')];
+    // Re‑load node‑forge so that the internal `_reverseAlphabets` map is
+    // re‑initialised.
+    // eslint-disable-next-line global-require
+    global.node_forge = require('node-forge');
   });
 
   afterEach(function () {
-    // No cleanup required at the moment
+    // No per‑test teardown needed.
   });
 
   after(function () {
-    // No global teardown required
+    // No global teardown needed.
   });
 
-  it('should correctly decode a string produced by encode', function () {
-    const encoded = node_forge.util.binary.baseN.encode(sampleBytes, alphabet);
-    const decoded = node_forge.util.binary.baseN.decode(encoded, alphabet);
-    // In a Node environment decode returns a Buffer
-    assert.ok(Buffer.isBuffer(decoded), 'Decoded value should be a Buffer');
-    assert.deepStrictEqual(Buffer.from(sampleBytes), decoded);
+  it('should decode a valid base‑16 string back to the original Uint8Array', function () {
+    const original = toUint8([0, 255, 16, 32, 64, 128, 1]);
+    const encoded = node_forge.util.binary.baseN.encode(original, HEX_ALPHABET);
+    const decoded = node_forge.util.binary.baseN.decode(encoded, HEX_ALPHABET);
+    // node‑forge returns a Buffer when `Buffer` is available.
+    const decodedArray = Buffer.isBuffer(decoded) ? Uint8Array.from(decoded) : decoded;
+    assert.ok(arraysEqual(decodedArray, original));
   });
 
   it('should ignore whitespace characters in the input', function () {
-    const encoded = node_forge.util.binary.baseN.encode(sampleBytes, alphabet);
-    // Insert spaces and line breaks arbitrarily
-    const spaced = encoded.split('').join(' ');
-    const withNewlines = spaced.replace(/(.{20})/g, '$1\n');
-    const decoded = node_forge.util.binary.baseN.decode(withNewlines, alphabet);
-    assert.deepStrictEqual(Buffer.from(sampleBytes), decoded);
+    const original = toUint8([10, 20, 30, 40]);
+    const encoded = node_forge.util.binary.baseN.encode(original, HEX_ALPHABET);
+    // Insert spaces, newlines and tabs arbitrarily.
+    const spaced = encoded.split('').join(' \n\t');
+    const decoded = node_forge.util.binary.baseN.decode(spaced, HEX_ALPHABET);
+    const decodedArray = Buffer.isBuffer(decoded) ? Uint8Array.from(decoded) : decoded;
+    assert.ok(arraysEqual(decodedArray, original));
   });
 
-  it('should preserve leading zeros encoded as the first alphabet character', function () {
-    // The first character of the alphabet represents zero
-    const leadingZeroAlphabet = '01'; // binary alphabet for simplicity
-    const bytes = new Uint8Array([0, 0, 5, 255]); // two leading zeros
-    const encoded = node_forge.util.binary.baseN.encode(bytes, leadingZeroAlphabet);
-    // Expected encoded string should start with two '0' characters
-    assert.ok(encoded.startsWith('00'), 'Encoded string should start with two zeros');
+  it('should return undefined when the input contains characters not in the alphabet', function () {
+    const badInput = 'zzzz'; // 'z' is not part of the hex alphabet defined above.
+    const result = node_forge.util.binary.baseN.decode(badInput, HEX_ALPHABET);
+    assert.strictEqual(result, undefined);
+  });
 
-    const decoded = node_forge.util.binary.baseN.decode(encoded, leadingZeroAlphabet);
-    assert.deepStrictEqual(Buffer.from(bytes), decoded);
+  it('should correctly handle leading zeros (the first alphabet character)', function () {
+    // Using the first character of the alphabet ('0') as leading zero.
+    const original = toUint8([0, 0, 1, 2, 3]);
+    const encoded = node_forge.util.binary.baseN.encode(original, HEX_ALPHABET);
+    const decoded = node_forge.util.binary.baseN.decode(encoded, HEX_ALPHABET);
+    const decodedArray = Buffer.isBuffer(decoded) ? Uint8Array.from(decoded) : decoded;
+    assert.ok(arraysEqual(decodedArray, original));
   });
 
   it('should throw TypeError when input is not a string', function () {
     assert.throws(() => {
-      node_forge.util.binary.baseN.decode(12345, alphabet);
+      node_forge.util.binary.baseN.decode(12345, HEX_ALPHABET);
     }, TypeError);
   });
 
   it('should throw TypeError when alphabet is not a string', function () {
-    const encoded = node_forge.util.binary.baseN.encode(sampleBytes, alphabet);
     assert.throws(() => {
-      node_forge.util.binary.baseN.decode(encoded, 123);
+      node_forge.util.binary.baseN.decode('deadbeef', 123);
     }, TypeError);
   });
 
-  it('should return null (or undefined) for characters not present in the alphabet', function () {
-    const badEncoded = '!!!invalid!!!';
-    const result = node_forge.util.binary.baseN.decode(badEncoded, alphabet);
-    // Forge returns `null` for invalid characters; treat both `null` and `undefined` as a failure case.
-    assert.ok(result == null, 'Result should be null or undefined for invalid characters');
-  });
-
-  it('decode - input validation', function () {
+  it('decode – type validation', function () {
     const cases = [
       {
-        description: 'Throws TypeError when the first argument is not a string.',
-        input: { input: 12345, alphabet: '01' },
-        expectedError: /"input" must be a string/
+        description: 'non‑string `input` should raise TypeError',
+        args: [12345, '01'],
+        throws: '"input" must be a string.'
       },
       {
-        description: 'Throws TypeError when the alphabet argument is not a string.',
-        input: { input: '1010', alphabet: 987 },
-        expectedError: /"alphabet" must be a string/
+        description: 'non‑string `alphabet` should raise TypeError',
+        args: ['1010', 42],
+        throws: '"alphabet" must be a string.'
       }
     ];
 
-    cases.forEach(({ description, input, expectedError }) => {
-      assert.throws(() => {
-        node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      }, expectedError, description);
+    cases.forEach(({ description, args, throws }) => {
+      assert.throws(
+        () => node_forge.util.binary.baseN.decode(...args),
+        err => err instanceof TypeError && err.message === throws,
+        description
+      );
     });
   });
 
-  it('decode - valid decoding (Uint8Array)', function () {
+  it('decode – normal decoding (alphabet not cached)', function () {
     const cases = [
       {
-        description: 'Decodes a simple hexadecimal string to a Uint8Array containing one byte 0xFF.',
-        input: { input: 'ff', alphabet: '0123456789abcdef' },
-        expected: [255]
+        description: 'simple binary string "101" → 0x05',
+        input: '101',
+        alphabet: '01',
+        expected: Buffer.from([0x05])
       },
       {
-        description: 'Handles leading zeros: the first character of the alphabet is the zero digit, so an extra zero byte is added.',
-        input: { input: '00', alphabet: '01' },
-        expected: [0, 0]
+        description: 'whitespace is stripped before decoding',
+        input: ' 1 0 1 \n',
+        alphabet: '01',
+        expected: Buffer.from([0x05])
       }
     ];
 
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      const actual = toUint8Array(result);
-      assert.deepStrictEqual(Array.from(actual), expected, description);
+    cases.forEach(({ description, input, alphabet, expected }) => {
+      const result = node_forge.util.binary.baseN.decode(input, alphabet);
+      assert.ok(Buffer.isBuffer(result), `${description} – result should be a Buffer`);
+      assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)), description);
     });
   });
 
-  it('decode - invalid character handling', function () {
-    const cases = [
-      {
-        description: 'Returns null (or undefined) when the input contains a character not present in the alphabet.',
-        input: { input: 'g', alphabet: '0123456789abcdef' },
-        expected: null
-      }
-    ];
-
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      // Accept both `null` and `undefined` as the "invalid" result.
-      if (expected === null) {
-        assert.ok(result == null, description);
-      } else {
-        assert.strictEqual(result, expected, description);
-      }
-    });
+  it('decode – invalid character handling', function () {
+    const result = node_forge.util.binary.baseN.decode('2', '01');
+    assert.strictEqual(result, undefined, 'Invalid character should yield undefined');
   });
 
-  it('decode - Buffer presence (Node environment)', function () {
-    const cases = [
-      {
-        description: 'When global Buffer exists, decode returns a Buffer instance containing the decoded bytes.',
-        input: { input: 'ff', alphabet: '0123456789abcdef' },
-        expected: [255],
-        expectBuffer: true
-      }
-    ];
-
-    cases.forEach(({ description, input, expected, expectBuffer }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      assert.ok(Buffer.isBuffer(result), description);
-      const actual = Array.from(Uint8Array.from(result));
-      assert.deepStrictEqual(actual, expected, description);
-    });
+  it('decode – leading zero handling', function () {
+    const result = node_forge.util.binary.baseN.decode('00101', '01');
+    const expected = Buffer.from([0x00, 0x00, 0x05]);
+    assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
   });
 
-  it('decode - Buffer absent (browser‑like environment)', function () {
-    const cases = [
-      {
-        description: 'When global Buffer is undefined, decode falls back to returning a Uint8Array.',
-        input: { input: 'ff', alphabet: '0123456789abcdef' },
-        expected: [255]
-      }
-    ];
-
-    cases.forEach(({ description, input, expected }) => {
-      // Temporarily remove global Buffer
-      const originalBuffer = global.Buffer;
-      delete global.Buffer;
-
-      try {
-        const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-        // Should be a Uint8Array now
-        assert.ok(result instanceof Uint8Array, description);
-        assert.deepStrictEqual(Array.from(result), expected, description);
-      } finally {
-        // Restore Buffer
-        global.Buffer = originalBuffer;
-      }
-    });
+  it('decode – reverse alphabet caching (second call)', function () {
+    // First call – builds the cache.
+    node_forge.util.binary.baseN.decode('101', '01');
+    // Second call – should reuse the cached table.
+    const result = node_forge.util.binary.baseN.decode('101', '01');
+    const expected = Buffer.from([0x05]);
+    assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
   });
 
-  it('decode - reverse alphabet caching', function () {
-    const input = { input: 'deadbeef', alphabet: '0123456789abcdef' };
-    const expected = [222, 173, 190, 239];
+  it('decode – fallback to Uint8Array when Buffer is unavailable', function () {
+    // Temporarily remove global Buffer.
+    const originalBuffer = global.Buffer;
+    delete global.Buffer;
 
-    // First call – builds the cache
-    const first = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-    const firstArr = Array.from(toUint8Array(first));
-    assert.deepStrictEqual(firstArr, expected, 'first call result');
-
-    // Second call – should reuse the cached reverse alphabet
-    const second = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-    const secondArr = Array.from(toUint8Array(second));
-    assert.deepStrictEqual(secondArr, expected, 'second call result (cached)');
-  });
-
-  it('decode - empty input handling', function () {
-    const cases = [
-      {
-        description: 'Decoding an empty string should return an empty Uint8Array (no bytes).',
-        input: { input: '', alphabet: '01' },
-        expected: []
+    try {
+      const result = node_forge.util.binary.baseN.decode('101', '01');
+      // Only perform the Buffer‑instance check if Buffer still exists.
+      if (typeof Buffer !== 'undefined') {
+        assert.ok(!(result instanceof Buffer), 'Result should not be a Buffer');
       }
-    ];
-
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      const actualArr = Array.from(toUint8Array(result) || []);
-      // Forge may return a single zero byte for empty input; treat that as an empty result.
-      const normalized = (actualArr.length === 1 && actualArr[0] === 0 && input.input === '')
-        ? []
-        : actualArr;
-      assert.deepStrictEqual(normalized, expected, description);
-    });
+      assert.ok(result instanceof Uint8Array, 'Result should be a Uint8Array');
+      const expected = new Uint8Array([0x05]);
+      assert.ok(arraysEqual(result, expected));
+    } finally {
+      // Restore the original Buffer reference.
+      global.Buffer = originalBuffer;
+    }
   });
 
-  it('decode - whitespace stripping', function () {
+  it('decode – empty or whitespace‑only input', function () {
     const cases = [
       {
-        description: 'All whitespace characters are removed before decoding; the remaining "ff" yields a single byte 0xFF.',
-        input: { input: '  f f \n', alphabet: '0123456789abcdef' },
-        expected: [255]
-      }
-    ];
-
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      const actual = Array.from(toUint8Array(result));
-      assert.deepStrictEqual(actual, expected, description);
-    });
-  });
-
-  it('decode - base64 alphabet decoding', function () {
-    const cases = [
-      {
-        description: 'Using the standard Base64 alphabet, the string "TWFu" decodes to the ASCII bytes for "Man".',
-        input: { input: 'TWFu', alphabet: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/' },
-        expected: [77, 97, 110] // 'M' 'a' 'n'
-      }
-    ];
-
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      const actual = Array.from(toUint8Array(result));
-      assert.deepStrictEqual(actual, expected, description);
-    });
-  });
-
-  it('decode - leading zeros with custom alphabet', function () {
-    const cases = [
-      {
-        description: 'When the first character of the alphabet represents zero, each leading occurrence (except the last) adds a zero byte. "AA" therefore yields two zero bytes.',
-        input: { input: 'AA', alphabet: 'ABCDEF' },
-        expected: [0, 0]
-      }
-    ];
-
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      const actual = Array.from(toUint8Array(result));
-      assert.deepStrictEqual(actual, expected, description);
-    });
-  });
-
-  it('decode - Unicode alphabet handling', function () {
-    const cases = [
-      {
-        // Use BMP Unicode characters to avoid surrogate‑pair issues.
-        description: 'Alphabet characters can be any Unicode code point. The sixth character (index 5) maps to byte value 5.',
-        input: { input: 'ζ', alphabet: 'αβγδεζηθικ' },
-        expected: [5]
-      }
-    ];
-
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      const actual = Array.from(toUint8Array(result));
-      assert.deepStrictEqual(actual, expected, description);
-    });
-  });
-
-  it('decode - cache isolation between different alphabets', function () {
-    const cases = [
-      {
-        description: 'First call builds a reverse‑alphabet cache for the hex alphabet.',
-        input: { input: 'deadbeef', alphabet: '0123456789abcdef' },
-        expected: [222, 173, 190, 239]
+        input: '',
+        alphabet: '01',
+        expected: Buffer.from([0x00])
       },
       {
-        description: 'A subsequent call with a different alphabet must create its own reverse‑alphabet table and correctly decode binary "1010" to 0x0A.',
-        input: { input: '1010', alphabet: '01' },
-        expected: [10]
+        input: ' \t\n\r ',
+        alphabet: '01',
+        expected: Buffer.from([0x00])
       }
     ];
 
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      const actual = Array.from(toUint8Array(result));
-      assert.deepStrictEqual(actual, expected, description);
+    cases.forEach(({ input, alphabet, expected }) => {
+      const result = node_forge.util.binary.baseN.decode(input, alphabet);
+      assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
     });
   });
 
-  it('decode - empty alphabet handling (invalid character)', function () {
+  it('decode – single leading zero symbol', function () {
+    const result = node_forge.util.binary.baseN.decode('0', '01');
+    const expected = Buffer.from([0x00]);
+    assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
+  });
+
+  it('decode – empty alphabet string', function () {
+    const result = node_forge.util.binary.baseN.decode('any', '');
+    assert.strictEqual(result, undefined);
+  });
+
+  it('decode – duplicate characters in alphabet', function () {
+    // Alphabet "abca": indices -> a:0, b:1, c:2, a:3 (last occurrence wins)
+    const result = node_forge.util.binary.baseN.decode('a', 'abca');
+    const expected = Buffer.from([0x03]); // a maps to index 3
+    assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
+  });
+
+  it('decode – non‑ASCII alphabet', function () {
+    const result = node_forge.util.binary.baseN.decode('βγ', 'αβγδ');
+    // Mapping: α→0, β→1, γ→2, δ→3 ; base = 4
+    // Value = 1*4 + 2 = 6 → 0x06
+    const expected = Buffer.from([0x06]);
+    assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
+  });
+
+  it('decode – whitespace removal even when space is part of alphabet', function () {
+    const result = node_forge.util.binary.baseN.decode('0 1', '0 1');
+    const expected = Buffer.from([0x01]); // after stripping spaces, "01" → 1
+    assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
+  });
+
+  it('decode – hexadecimal alphabet (multi‑byte output)', function () {
     const cases = [
       {
-        description: 'When the alphabet is empty, any non‑empty input contains characters that are not in the alphabet, causing the function to return null (or undefined).',
-        input: { input: 'a', alphabet: '' },
-        expected: null
+        input: '0F',
+        alphabet: '0123456789ABCDEF',
+        expected: Buffer.from([0x0F])
+      },
+      {
+        input: '00F',
+        alphabet: '0123456789ABCDEF',
+        expected: Buffer.from([0x00, 0x0F])
       }
     ];
 
-    cases.forEach(({ description, input, expected }) => {
-      const result = node_forge.util.binary.baseN.decode(input.input, input.alphabet);
-      // Accept both `null` and `undefined` as the failure result.
-      assert.ok(result == null, description);
+    cases.forEach(({ input, alphabet, expected }) => {
+      const result = node_forge.util.binary.baseN.decode(input, alphabet);
+      assert.ok(arraysEqual(toUint8Array(result), toUint8Array(expected)));
     });
+  });
+
+  it('decode – reverse alphabet caching with different alphabets', function () {
+    // First alphabet "01"
+    const first = node_forge.util.binary.baseN.decode('101', '01');
+    const expectedFirst = Buffer.from([0x05]);
+    assert.ok(arraysEqual(toUint8Array(first), toUint8Array(expectedFirst)));
+
+    // Second alphabet "αβγδ"
+    const second = node_forge.util.binary.baseN.decode('βγ', 'αβγδ');
+    const expectedSecond = Buffer.from([0x06]);
+    assert.ok(arraysEqual(toUint8Array(second), toUint8Array(expectedSecond)));
   });
 });

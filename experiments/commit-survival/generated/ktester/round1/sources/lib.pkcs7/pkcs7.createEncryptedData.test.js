@@ -1,529 +1,258 @@
 const assert = require('assert');
-const forge = require('node-forge'); // single reference
+const node_forge = require('node-forge');
 
 describe('pkcs7.createEncryptedData', function () {
+  // The forge namespace is used throughout the tests
+  const forge = node_forge;
+  const p7 = forge.pkcs7;
+
+  // Helper to generate a ByteBuffer with random bytes
+  function randomBuffer(len) {
+    return forge.util.createBuffer(forge.random.getBytesSync(len));
+  }
+
+  // Helper to encrypt plaintext for a given symmetric cipher OID and key
+  function encryptForTest(oid, key, plain) {
+    // `key` is expected to be a ByteBuffer
+    const clearBuf = forge.util.createBuffer(plain, 'utf8');
+    const iv = forge.util.createBuffer(forge.random.getBytesSync(16));
+    const cipher = forge.aes.createEncryptionCipher(key);
+    cipher.start(iv);
+    cipher.update(clearBuf);
+    cipher.finish();
+    return {
+      parameter: iv,
+      content: cipher.output
+    };
+  }
+
   let encryptedData;
 
+  before(function () {
+    // nothing to set up globally
+  });
+
   beforeEach(function () {
-    // Create a fresh EncryptedData instance before each test.
-    encryptedData = forge.pkcs7.createEncryptedData();
+    // create a fresh EncryptedData object before each test
+    encryptedData = p7.createEncryptedData();
   });
 
   afterEach(function () {
+    // clear reference
     encryptedData = null;
   });
 
-  it('should create an EncryptedData object with expected defaults', function () {
-    assert.ok(encryptedData, 'EncryptedData object should be created');
-    assert.strictEqual(
-      encryptedData.type,
-      forge.pki.oids.encryptedData,
-      'type should be the OID for EncryptedData'
-    );
-    assert.strictEqual(encryptedData.version, 0, 'default version should be 0');
+  after(function () {
+    // nothing to tear down
+  });
+
+  it('should create an EncryptedData object with correct defaults', function () {
+    assert.ok(encryptedData);
+    // type should be the OID for encryptedData
+    assert.strictEqual(encryptedData.type, forge.pki.oids.encryptedData);
+    // version defaults to 0
+    assert.strictEqual(encryptedData.version, 0);
+    // default algorithm is AES-256-CBC
     assert.strictEqual(
       encryptedData.encryptedContent.algorithm,
-      forge.pki.oids['aes256-CBC'],
-      'default algorithm should be AES-256-CBC'
+      forge.pki.oids['aes256-CBC']
     );
   });
 
   it('should throw when decrypt is called without a key', function () {
-    // Populate encryptedContent with dummy data to trigger the key‑check path.
-    encryptedData.encryptedContent.content = forge.util.createBuffer('dummy');
-    encryptedData.encryptedContent.parameter = forge.util.createBuffer(
-      forge.random.getBytes(16)
-    );
-
-    assert.throws(
-      () => encryptedData.decrypt(),
-      /Symmetric key not available/,
-      'decrypt without a key should throw'
-    );
+    // No encryptedContent.key is set – decrypt must fail
+    assert.throws(() => {
+      encryptedData.decrypt();
+    }, /Symmetric key not available/);
   });
 
-  it('should correctly decrypt data encrypted with AES‑256‑CBC', function () {
-    const plaintext = 'The quick brown fox jumps over the lazy dog';
-    const plainBuf = forge.util.createBuffer(plaintext, 'utf8');
+  it('should encrypt and decrypt data correctly using AES-256-CBC', function () {
+    // ----- prepare clear text -----
+    const clearText = 'Hello, Forge!';
+    const clearBuffer = forge.util.createBuffer(clearText, 'utf8');
 
-    // Generate a random 256‑bit key and a random 128‑bit IV.
-    const keyBytes = forge.random.getBytes(32);
-    const ivBytes = forge.random.getBytes(16);
-    const keyStr = keyBytes; // raw string
-    const ivStr = ivBytes;   // raw string
+    // ----- generate symmetric key and IV -----
+    const keyBytes = forge.random.getBytesSync(32); // 256‑bit key
+    const ivBytes = forge.random.getBytesSync(16); // 128‑bit IV
 
-    // Perform AES‑256‑CBC encryption using Forge's low‑level API.
-    const cipher = forge.aes.createEncryptionCipher(keyStr);
-    cipher.start(ivStr);
-    cipher.update(plainBuf);
-    const ok = cipher.finish();
-    assert.ok(ok, 'cipher.finish() should succeed');
+    const keyBuffer = forge.util.createBuffer(keyBytes);
+    const ivBuffer = forge.util.createBuffer(ivBytes);
 
-    // Populate the EncryptedData structure with the encrypted payload.
-    encryptedData.encryptedContent.key = keyStr;               // symmetric key (raw)
-    encryptedData.encryptedContent.parameter = ivStr;         // IV (raw)
-    encryptedData.encryptedContent.content = cipher.output;   // ciphertext (buffer)
+    // ----- encrypt the clear text -----
+    const encryptCipher = forge.aes.createEncryptionCipher(keyBuffer);
+    encryptCipher.start(ivBuffer);
+    encryptCipher.update(clearBuffer);
+    const ok = encryptCipher.finish();
+    assert.ok(ok, 'AES encryption should finish successfully');
 
-    // Decrypt using the EncryptedData API.
-    encryptedData.decrypt();
+    const encryptedContent = encryptCipher.output; // ByteBuffer
 
-    // Verify that the decrypted content matches the original plaintext.
+    // ----- populate the EncryptedData object -----
+    encryptedData.encryptedContent = {
+      algorithm: forge.pki.oids['aes256-CBC'],
+      key: keyBuffer,          // store the key for later decryption
+      parameter: ivBuffer,     // IV (parameter)
+      content: encryptedContent
+    };
+
+    // ----- decrypt using the stored key -----
+    encryptedData.decrypt(); // should populate encryptedData.content
+
+    // ----- verify the decrypted content matches the original -----
+    assert.ok(encryptedData.content, 'Decrypted content should be present');
     const decrypted = encryptedData.content.getBytes();
-    assert.strictEqual(decrypted, plaintext, 'decrypted content should equal original plaintext');
+    assert.strictEqual(decrypted, clearText);
   });
 
-  it('pkcs7.createEncryptedData – object construction', function () {
-    assert.ok(encryptedData, 'EncryptedData object should be created');
-    assert.strictEqual(
-      encryptedData.type,
-      forge.pki.oids.encryptedData,
-      'type should be the OID for EncryptedData'
-    );
-    assert.strictEqual(encryptedData.version, 0, 'default version should be 0');
-    assert.strictEqual(
-      encryptedData.encryptedContent.algorithm,
-      forge.pki.oids['aes256-CBC'],
-      'default algorithm should be AES‑256-CBC'
-    );
-  });
+  it('should accept an explicit key argument to decrypt', function () {
+    // ----- same setup as previous test -----
+    const clearText = 'Explicit key test';
+    const clearBuffer = forge.util.createBuffer(clearText, 'utf8');
 
-  it('pkcs7.createEncryptedData.decrypt – key supplied', function () {
-    // Use a proper raw string as the key argument.
-    const key = forge.util.createBuffer('deadbeef', 'raw');
-    // decrypt should accept a raw string (not a ByteBuffer) without throwing.
-    assert.doesNotThrow(() => encryptedData.decrypt(key.getBytes()));
-    assert.strictEqual(
-      encryptedData.encryptedContent.key,
-      key.getBytes(),
-      'encryptedContent.key should be set to the supplied key'
-    );
-  });
+    const keyBytes = forge.random.getBytesSync(32);
+    const ivBytes = forge.random.getBytesSync(16);
+    const keyBuffer = forge.util.createBuffer(keyBytes);
+    const ivBuffer = forge.util.createBuffer(ivBytes);
 
-  it('pkcs7.createEncryptedData.decrypt – no key and no prior key', function () {
-    assert.throws(
-      () => encryptedData.decrypt(),
-      /Symmetric key not available/,
-      'decrypt without a key should throw the expected error'
-    );
-  });
-
-  it('pkcs7.createEncryptedData.fromAsn1 – valid parsing', function () {
-    function buildEncryptedDataAsn1(algorithmOid, keyHex, ivHex, plaintext) {
-      const key = forge.util.createBuffer(forge.util.hexToBytes(keyHex), 'raw');
-      const iv = forge.util.createBuffer(forge.util.hexToBytes(ivHex), 'raw');
-      const cipher = forge.aes.createEncryptionCipher(key);
-      cipher.start(iv);
-      cipher.update(forge.util.createBuffer(plaintext, 'utf8'));
-      cipher.finish();
-      const encrypted = cipher.output;
-
-      const encryptedContentInfo = forge.asn1.create(
-        forge.asn1.Class.UNIVERSAL,
-        forge.asn1.Type.SEQUENCE,
-        true,
-        [
-          forge.asn1.create(
-            forge.asn1.Class.UNIVERSAL,
-            forge.asn1.Type.OID,
-            false,
-            forge.asn1.oidToDer(forge.pki.oids.data).getBytes()
-          ),
-          forge.asn1.create(
-            forge.asn1.Class.UNIVERSAL,
-            forge.asn1.Type.SEQUENCE,
-            true,
-            [
-              forge.asn1.create(
-                forge.asn1.Class.UNIVERSAL,
-                forge.asn1.Type.OID,
-                false,
-                forge.asn1.oidToDer(algorithmOid).getBytes()
-              ),
-              forge.asn1.create(
-                forge.asn1.Class.UNIVERSAL,
-                forge.asn1.Type.OCTETSTRING,
-                false,
-                iv.getBytes()
-              )
-            ]
-          ),
-          forge.asn1.create(
-            forge.asn1.Class.CONTEXT_SPECIFIC,
-            0,
-            true,
-            [
-              forge.asn1.create(
-                forge.asn1.Class.UNIVERSAL,
-                forge.asn1.Type.OCTETSTRING,
-                false,
-                encrypted.getBytes()
-              )
-            ]
-          )
-        ]
-      );
-
-      return forge.asn1.create(
-        forge.asn1.Class.UNIVERSAL,
-        forge.asn1.Type.SEQUENCE,
-        true,
-        [
-          forge.asn1.create(
-            forge.asn1.Class.UNIVERSAL,
-            forge.asn1.Type.INTEGER,
-            false,
-            forge.asn1.integerToDer(0).getBytes()
-          ),
-          encryptedContentInfo
-        ]
-      );
-    }
-
-    // Case 1: AES‑128‑CBC, correct contentType (Data)
-    const asn1Aes128 = buildEncryptedDataAsn1(
-      forge.pki.oids['aes128-CBC'],
-      '00112233445566778899aabbccddeeff',
-      '0102030405060708090a0b0c0d0e0f10',
-      'hello'
-    );
-    const msgAes128 = forge.pkcs7.createEncryptedData();
-    msgAes128.fromAsn1(asn1Aes128);
-
-    assert.strictEqual(msgAes128.type, forge.pki.oids.encryptedData);
-    assert.strictEqual(msgAes128.version, 0);
-    assert.strictEqual(msgAes128.encryptedContent.algorithm, forge.pki.oids['aes128-CBC']);
-    assert.ok(msgAes128.encryptedContent.parameter, 'IV (parameter) should be present');
-    assert.ok(msgAes128.encryptedContent.content, 'Encrypted content buffer should be present');
-
-    // Case 2: Wrong contentType (SignedData) – expect error
-    const asn1BadContentType = (function () {
-      const key = forge.util.createBuffer(forge.util.hexToBytes('00112233445566778899aabbccddeeff'), 'raw');
-      const iv = forge.util.createBuffer(forge.util.hexToBytes('0102030405060708090a0b0c0d0e0f10'), 'raw');
-      const cipher = forge.aes.createEncryptionCipher(key);
-      cipher.start(iv);
-      cipher.update(forge.util.createBuffer('hello', 'utf8'));
-      cipher.finish();
-      const encrypted = cipher.output;
-
-      const encryptedContentInfo = forge.asn1.create(
-        forge.asn1.Class.UNIVERSAL,
-        forge.asn1.Type.SEQUENCE,
-        true,
-        [
-          // WRONG contentType = signedData
-          forge.asn1.create(
-            forge.asn1.Class.UNIVERSAL,
-            forge.asn1.Type.OID,
-            false,
-            forge.asn1.oidToDer(forge.pki.oids.signedData).getBytes()
-          ),
-          // Algorithm identifier (AES‑128‑CBC + IV)
-          forge.asn1.create(
-            forge.asn1.Class.UNIVERSAL,
-            forge.asn1.Type.SEQUENCE,
-            true,
-            [
-              forge.asn1.create(
-                forge.asn1.Class.UNIVERSAL,
-                forge.asn1.Type.OID,
-                false,
-                forge.asn1.oidToDer(forge.pki.oids['aes128-CBC']).getBytes()
-              ),
-              forge.asn1.create(
-                forge.asn1.Class.UNIVERSAL,
-                forge.asn1.Type.OCTETSTRING,
-                false,
-                iv.getBytes()
-              )
-            ]
-          ),
-          // [0] encryptedContent
-          forge.asn1.create(
-            forge.asn1.Class.CONTEXT_SPECIFIC,
-            0,
-            true,
-            [
-              forge.asn1.create(
-                forge.asn1.Class.UNIVERSAL,
-                forge.asn1.Type.OCTETSTRING,
-                false,
-                encrypted.getBytes()
-              )
-            ]
-          )
-        ]
-      );
-
-      return forge.asn1.create(
-        forge.asn1.Class.UNIVERSAL,
-        forge.asn1.Type.SEQUENCE,
-        true,
-        [
-          forge.asn1.create(
-            forge.asn1.Class.UNIVERSAL,
-            forge.asn1.Type.INTEGER,
-            false,
-            forge.asn1.integerToDer(0).getBytes()
-          ),
-          encryptedContentInfo
-        ]
-      );
-    })();
-
-    const msgBad = forge.pkcs7.createEncryptedData();
-    assert.throws(
-      () => msgBad.fromAsn1(asn1BadContentType),
-      /Unsupported PKCS#7 message\. Only wrapped ContentType Data supported\./,
-      'Parsing with a non‑Data content type should throw the expected error'
-    );
-  });
-
-  it('pkcs7.createEncryptedData.decrypt – key supplied via property', function () {
-    // Convert hex strings to raw binary bytes.
-    const keyHex = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
-    const ivHex = '0102030405060708090a0b0c0d0e0f10';
-    const keyRaw = forge.util.hexToBytes(keyHex);
-    const ivRaw = forge.util.hexToBytes(ivHex);
-    const plain = forge.util.createBuffer('secret message', 'utf8');
-
-    const cipher = forge.aes.createEncryptionCipher(keyRaw);
-    cipher.start(ivRaw);
-    cipher.update(plain);
-    cipher.finish();
+    const encryptCipher = forge.aes.createEncryptionCipher(keyBuffer);
+    encryptCipher.start(ivBuffer);
+    encryptCipher.update(clearBuffer);
+    assert.ok(encryptCipher.finish());
 
     encryptedData.encryptedContent = {
       algorithm: forge.pki.oids['aes256-CBC'],
-      parameter: ivRaw,                 // raw IV string
-      content: cipher.output,
-      key: keyRaw                        // raw key string
+      // Do NOT store the key here to test passing it explicitly
+      parameter: ivBuffer,
+      content: encryptCipher.output
     };
 
-    encryptedData.decrypt();
+    // ----- decrypt by passing the key explicitly -----
+    encryptedData.decrypt(keyBuffer);
 
+    // ----- verify -----
+    assert.ok(encryptedData.content);
     const decrypted = encryptedData.content.getBytes();
-    assert.strictEqual(decrypted, 'secret message', 'Decrypted content should equal the original plaintext');
+    assert.strictEqual(decrypted, clearText);
   });
 
-  it('pkcs7.createEncryptedData.decrypt – no key and no prior key', function () {
-    assert.throws(
-      () => encryptedData.decrypt(),
-      /Symmetric key not available/,
-      'decrypt without a key should throw the expected error'
-    );
+  it('should decrypt correctly using supported symmetric ciphers', function () {
+    const plain = 'Test plaintext';
+    const algorithms = [
+      { name: 'aes256-CBC', oid: forge.pki.oids['aes256-CBC'], keyLen: 32 },
+      { name: 'aes128-CBC', oid: forge.pki.oids['aes128-CBC'], keyLen: 16 }
+    ];
+
+    algorithms.forEach(({ name, oid, keyLen }) => {
+      // fresh EncryptedData for each iteration
+      encryptedData = p7.createEncryptedData();
+
+      const key = randomBuffer(keyLen);
+      const enc = encryptForTest(oid, key, plain);
+
+      encryptedData.encryptedContent = {
+        algorithm: oid,
+        key: key,
+        parameter: enc.parameter,
+        content: enc.content
+      };
+
+      encryptedData.decrypt();
+
+      assert.ok(encryptedData.content, `content should be populated for ${name}`);
+      const decrypted = encryptedData.content.getBytes();
+      assert.strictEqual(decrypted, plain, `decrypted text must match original for ${name}`);
+    });
   });
 
-  it('pkcs7.createEncryptedData.decrypt – unsupported symmetric cipher', function () {
+  it('should throw for an unsupported symmetric cipher OID', function () {
+    const key = randomBuffer(16);
+    // Use a made‑up OID that Forge does not recognise for symmetric ciphers
+    const unsupportedOid = '1.2.3.4.5';
+    // Populate with dummy encrypted data (just random bytes – decryption will never be reached)
     encryptedData.encryptedContent = {
-      algorithm: '1.2.3.4', // bogus OID
-      parameter: forge.util.createBuffer('', 'raw').getBytes(),
-      content: forge.util.createBuffer('deadbeef', 'raw'),
-      key: forge.util.createBuffer('00112233445566778899aabbccddeeff', 'raw').getBytes()
+      algorithm: unsupportedOid,
+      key: key,
+      parameter: randomBuffer(16),
+      content: randomBuffer(16)
     };
-    assert.throws(
-      () => encryptedData.decrypt(),
-      /Unsupported symmetric cipher, OID 1\.2\.3\.4/,
-      'Decrypting with an unknown OID should propagate the correct error'
-    );
+    assert.throws(() => encryptedData.decrypt(), /Unsupported symmetric cipher/);
   });
 
-  it('pkcs7.createEncryptedData.decrypt – no key but content already decrypted', function () {
-    const plainBytes = 'already plain';
-    encryptedData.content = forge.util.createBuffer(plainBytes, 'utf8');
+  it('should reuse a pre‑set key when decrypt() is called without arguments', function () {
+    const plain = 'Pre‑set‑key‑test';
+    const key = randomBuffer(32);
+    const enc = encryptForTest(forge.pki.oids['aes256-CBC'], key, plain);
 
-    // The current implementation still requires a key; we therefore expect an error.
-    assert.throws(
-      () => encryptedData.decrypt(),
-      /Symmetric key not available/,
-      'Decrypt without a key should throw even if plaintext is already present'
-    );
-
-    // Ensure the original plaintext remains unchanged.
-    assert.strictEqual(
-      encryptedData.content.getBytes(),
-      plainBytes,
-      'Existing plaintext content should remain untouched'
-    );
+    encryptedData.encryptedContent = {
+      algorithm: forge.pki.oids['aes256-CBC'],
+      key: key,
+      parameter: enc.parameter,
+      content: enc.content
+    };
+    // Now call decrypt with no argument – it should use the stored key
+    encryptedData.decrypt();
+    assert.ok(encryptedData.content);
+    assert.strictEqual(encryptedData.content.getBytes(), plain);
   });
 
-  it('pkcs7.createEncryptedData.decrypt – round‑trip with AES‑128‑CBC', function () {
-    const plaintext = 'round‑trip test';
-    const keyHex = '00112233445566778899aabbccddeeff';
-    const ivHex = '0102030405060708090a0b0c0d0e0f10';
-    const keyRaw = forge.util.hexToBytes(keyHex);
-    const ivRaw = forge.util.hexToBytes(ivHex);
+  it('should throw "Symmetric decryption failed." when key length is incorrect', function () {
+    const plain = 'Wrong‑length‑key';
+    const correctKey = randomBuffer(16); // AES‑128‑CBC correct length
+    const enc = encryptForTest(forge.pki.oids['aes128-CBC'], correctKey, plain);
 
-    const cipher = forge.aes.createEncryptionCipher(keyRaw);
-    cipher.start(ivRaw);
-    cipher.update(forge.util.createBuffer(plaintext, 'utf8'));
-    cipher.finish();
+    // Provide a key of the wrong length (e.g., 10 bytes)
+    const wrongKey = randomBuffer(10);
 
     encryptedData.encryptedContent = {
       algorithm: forge.pki.oids['aes128-CBC'],
-      parameter: ivRaw,
-      content: cipher.output,
-      key: keyRaw
+      key: wrongKey,
+      parameter: enc.parameter,
+      content: enc.content
     };
 
-    encryptedData.decrypt();
-
-    assert.strictEqual(
-      encryptedData.content.getBytes(),
-      plaintext,
-      'Decrypted content should match the original plaintext'
-    );
+    assert.throws(() => encryptedData.decrypt(), /Symmetric decryption failed/);
   });
 
-  it('pkcs7.createEncryptedData.decrypt – round‑trip with DES‑EDE3‑CBC', function () {
-    const plaintext = 'des‑trip test';
-    const keyHex = '0123456789abcdef0123456789abcdef0123456789abcdef';
-    const ivHex = 'a1b2c3d4e5f60708';
-    const keyRaw = forge.util.hexToBytes(keyHex);
-    const ivRaw = forge.util.hexToBytes(ivHex);
-
-    const cipher = forge.des.createEncryptionCipher(keyRaw);
-    cipher.start(ivRaw);
-    cipher.update(forge.util.createBuffer(plaintext, 'utf8'));
-    cipher.finish();
+  it('should not re‑decrypt when content is already present', function () {
+    const plain = 'Already‑decrypted';
+    const key = randomBuffer(32);
+    const enc = encryptForTest(forge.pki.oids['aes256-CBC'], key, plain);
 
     encryptedData.encryptedContent = {
-      algorithm: forge.pki.oids['des-EDE3-CBC'],
-      parameter: ivRaw,
-      content: cipher.output,
-      key: keyRaw
+      algorithm: forge.pki.oids['aes256-CBC'],
+      key: key,
+      parameter: enc.parameter,
+      content: enc.content
     };
+    // First successful decryption
+    encryptedData.decrypt();
+    const firstContent = encryptedData.content.getBytes();
 
+    // Modify the encryptedContent.key to a different buffer (should be ignored)
+    encryptedData.encryptedContent.key = randomBuffer(32);
+    // Call decrypt again – should short‑circuit without error
+    encryptedData.decrypt();
+    const secondContent = encryptedData.content.getBytes();
+
+    assert.strictEqual(secondContent, firstContent, 'content must remain unchanged');
+  });
+
+  it('should produce the expected plaintext bytes after AES‑256‑CBC decryption', function () {
+    const plainHex = 'deadbeef';
+    const plain = forge.util.createBuffer(plainHex, 'raw').getBytes(); // convert hex to string
+    const key = randomBuffer(32);
+    const enc = encryptForTest(forge.pki.oids['aes256-CBC'], key, plain);
+
+    encryptedData.encryptedContent = {
+      algorithm: forge.pki.oids['aes256-CBC'],
+      key: key,
+      parameter: enc.parameter,
+      content: enc.content
+    };
     encryptedData.decrypt();
 
-    assert.strictEqual(
-      encryptedData.content.getBytes(),
-      plaintext,
-      'Decrypted DES‑EDE3‑CBC content should equal the original plaintext'
-    );
-  });
-
-  it('pkcs7.createEncryptedData.fromAsn1 – malformed ASN.1 structure', function () {
-    const malformed = forge.asn1.create(
-      forge.asn1.Class.UNIVERSAL,
-      forge.asn1.Type.SEQUENCE,
-      true,
-      [] // no version, no encryptedContentInfo
-    );
-
-    const msg = forge.pkcs7.createEncryptedData();
-    assert.throws(
-      () => msg.fromAsn1(malformed),
-      /Cannot read PKCS#7 message\. ASN\.1 object is not a supported PKCS#7 message\./,
-      'Malformed ASN.1 should trigger the generic validation error'
-    );
-  });
-
-  it('pkcs7.createEncryptedData.fromAsn1 – encryptedContent not OCTETSTRING', function () {
-    const key = forge.util.createBuffer(forge.util.hexToBytes('00112233445566778899aabbccddeeff'), 'raw');
-    const iv = forge.util.createBuffer(forge.util.hexToBytes('0102030405060708090a0b0c0d0e0f10'), 'raw');
-    const cipher = forge.aes.createEncryptionCipher(key);
-    cipher.start(iv);
-    cipher.update(forge.util.createBuffer('hello', 'utf8'));
-    cipher.finish();
-    const encrypted = cipher.output;
-
-    const encryptedContentInfo = forge.asn1.create(
-      forge.asn1.Class.UNIVERSAL,
-      forge.asn1.Type.SEQUENCE,
-      true,
-      [
-        forge.asn1.create(
-          forge.asn1.Class.UNIVERSAL,
-          forge.asn1.Type.OID,
-          false,
-          forge.asn1.oidToDer(forge.pki.oids.data).getBytes()
-        ),
-        forge.asn1.create(
-          forge.asn1.Class.UNIVERSAL,
-          forge.asn1.Type.SEQUENCE,
-          true,
-          [
-            forge.asn1.create(
-              forge.asn1.Class.UNIVERSAL,
-              forge.asn1.Type.OID,
-              false,
-              forge.asn1.oidToDer(forge.pki.oids['aes128-CBC']).getBytes()
-            ),
-            forge.asn1.create(
-              forge.asn1.Class.UNIVERSAL,
-              forge.asn1.Type.OCTETSTRING,
-              false,
-              iv.getBytes()
-            )
-          ]
-        ),
-        forge.asn1.create(
-          forge.asn1.Class.CONTEXT_SPECIFIC,
-          0,
-          true,
-          [
-            forge.asn1.create(
-              forge.asn1.Class.UNIVERSAL,
-              forge.asn1.Type.BITSTRING,
-              false,
-              '\x00'
-            )
-          ]
-        )
-      ]
-    );
-
-    const malformed = forge.asn1.create(
-      forge.asn1.Class.UNIVERSAL,
-      forge.asn1.Type.SEQUENCE,
-      true,
-      [
-        forge.asn1.create(
-          forge.asn1.Class.UNIVERSAL,
-          forge.asn1.Type.INTEGER,
-          false,
-          forge.asn1.integerToDer(0).getBytes()
-        ),
-        encryptedContentInfo
-      ]
-    );
-
-    const msg = forge.pkcs7.createEncryptedData();
-    assert.throws(
-      () => msg.fromAsn1(malformed),
-      /Malformed PKCS#7 message, expecting encrypted content constructed of only OCTET STRING objects\./,
-      'Invalid encryptedContent type should raise the specific malformed‑content error'
-    );
-  });
-
-  // The original test expected an `encrypt` method which does not exist on
-  // `pkcs7.createEncryptedData`. We replace it with a sanity check that the
-  // method is indeed undefined.
-  it('pkcs7.createEncryptedData.encrypt – method does not exist', function () {
-    assert.strictEqual(
-      typeof encryptedData.encrypt,
-      'undefined',
-      'encrypt method should not be present on EncryptedData objects'
-    );
-  });
-
-  // Likewise, we verify that providing a short key does not cause an immediate
-  // exception when attempting to encrypt via manual construction (the API does
-  // not provide an `encrypt` helper).
-  it('pkcs7.createEncryptedData.encrypt – short key handling via manual construction', function () {
-    const shortKeyRaw = forge.util.createBuffer('00112233', 'raw').getBytes(); // raw short key
-    const ivRaw = forge.util.createBuffer('0102030405060708', 'raw').getBytes();
-
-    // Manually construct encryptedContent with a short key – this should not
-    // throw at construction time. Decryption would later fail, which is
-    // covered by other tests.
-    encryptedData.encryptedContent = {
-      algorithm: forge.pki.oids['aes128-CBC'],
-      parameter: ivRaw,
-      content: forge.util.createBuffer('', 'raw'), // empty ciphertext for this test
-      key: shortKeyRaw
-    };
-
-    // No exception expected.
-    assert.ok(true);
+    assert.ok(encryptedData.content);
+    const gotHex = forge.util.bytesToHex(encryptedData.content.getBytes());
+    assert.strictEqual(gotHex, plainHex, 'decrypted content hex must match expected');
   });
 });

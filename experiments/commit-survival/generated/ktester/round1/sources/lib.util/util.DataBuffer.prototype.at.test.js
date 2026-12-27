@@ -1,187 +1,91 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/**
- * Helper to convert an array of byte values (0‑255) to a binary string
- * that node‑forge's `putBytes` expects.
- */
-function bytesToBinaryString(bytes) {
-  // Using String.fromCharCode on each byte; works for values 0‑255.
-  return String.fromCharCode(...bytes);
-}
-
-/**
- * Convert a signed 8‑bit value (as returned by DataBuffer.at) to its
- * unsigned representation for easier comparison when needed.
- */
-function toUnsigned(val) {
-  return val & 0xFF;
-}
-
-/**
- * Simple wrapper that calls the instance method.
- */
-function at(buf, i) {
-  return buf.at(i);
-}
-
 describe('util.DataBuffer.prototype.at', function () {
-  it('should return the correct byte at the given index relative to the read pointer', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0x11).putByte(0x22).putByte(0x33);
-    // read pointer is still at 0
-    assert.strictEqual(toUnsigned(at(buf, 0)), 0x11);
-    assert.strictEqual(toUnsigned(at(buf, 1)), 0x22);
-    assert.strictEqual(toUnsigned(at(buf, 2)), 0x33);
-    // ensure read pointer unchanged
-    assert.strictEqual(buf.read, 0);
+  let buffer;
+
+  // Create a fresh DataBuffer before each test
+  beforeEach(function () {
+    // binary string: 0x01 0x02 0x03 0xFF
+    const raw = String.fromCharCode(0x01, 0x02, 0x03, 0xFF);
+    // Use forge's helper to create a buffer; this returns an object whose prototype
+    // is util.DataBuffer.prototype, giving us access to the .at method.
+    buffer = node_forge.util.createBuffer(raw, 'raw');
   });
 
-  it('should respect the current read offset when accessing bytes (relative indexing)', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0xAA).putByte(0xBB).putByte(0xCC);
-    // advance read pointer by reading one byte
-    const first = buf.getByte(); // 0xAA
-    assert.strictEqual(toUnsigned(first), 0xAA);
-    // at() uses *relative* offsets, so values shift by one
-    assert.strictEqual(toUnsigned(at(buf, 0)), 0xBB);
-    assert.strictEqual(toUnsigned(at(buf, 1)), 0xCC);
+  afterEach(function () {
+    // clear reference
+    buffer = null;
   });
 
-  it('should work correctly when the buffer is created from an existing Uint8Array', function () {
-    const arr = new Uint8Array([0x01, 0x02, 0x03, 0x04]);
-    const buf = new node_forge.util.DataBuffer(arr);
-    // No bytes have been read yet
-    assert.strictEqual(toUnsigned(at(buf, 0)), 0x01);
-    assert.strictEqual(toUnsigned(at(buf, 3)), 0x04);
-    // Advance read pointer and verify offset handling (relative)
-    buf.getByte(); // consumes 0x01, read = 1
-    assert.strictEqual(toUnsigned(at(buf, 0)), 0x02);
-    assert.strictEqual(toUnsigned(at(buf, 2)), 0x04);
+  it('should return the correct byte for a given index without moving the read pointer', function () {
+    // initial read pointer is 0
+    assert.strictEqual(buffer.read, 0);
+    assert.strictEqual(buffer.at(0), 0x01);
+    assert.strictEqual(buffer.at(1), 0x02);
+    assert.strictEqual(buffer.at(2), 0x03);
+    assert.strictEqual(buffer.at(3), 0xFF);
+    // read pointer must remain unchanged
+    assert.strictEqual(buffer.read, 0);
   });
 
-  it('should return 0 when accessing out‑of‑bounds indices', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0x55);
-    // Positive out‑of‑bounds
-    assert.strictEqual(at(buf, 1), 0);
-    // Negative index throws RangeError (mirrors DataView behaviour)
-    assert.throws(() => at(buf, -1), RangeError);
+  it('should respect the current read offset when accessing bytes', function () {
+    // consume the first byte
+    const first = buffer.getByte(); // advances read to 1
+    assert.strictEqual(first, 0x01);
+    assert.strictEqual(buffer.read, 1);
+
+    // now at(0) should point to the original second byte
+    assert.strictEqual(buffer.at(0), 0x02);
+    assert.strictEqual(buffer.at(1), 0x03);
+    assert.strictEqual(buffer.at(2), 0xFF);
+    // ensure read pointer still unchanged after at()
+    assert.strictEqual(buffer.read, 1);
   });
 
-  it('should throw RangeError when the buffer is empty and any index is accessed', function () {
-    const buf = new node_forge.util.DataBuffer();
-    assert.throws(() => at(buf, 0), RangeError);
+  it('should throw a RangeError when the index is out of bounds (positive)', function () {
+    // buffer length is 4, valid indices are 0‑3
+    assert.throws(() => buffer.at(4), RangeError);
+    assert.throws(() => buffer.at(100), RangeError);
   });
 
-  it('DataBuffer.at - basic positive index', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0x41).putByte(0x42); // "AB"
-    assert.strictEqual(toUnsigned(at(buf, 0)), 0x41);
-    assert.strictEqual(toUnsigned(at(buf, 1)), 0x42);
+  it('should throw a RangeError when the index is negative', function () {
+    assert.throws(() => buffer.at(-1), RangeError);
   });
 
-  it('DataBuffer.at - after advancing read pointer (relative indexing)', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0x41).putByte(0x42).putByte(0x43);
-    const first = buf.getByte(); // 0x41
-    assert.strictEqual(toUnsigned(first), 0x41);
-    // at() now relative to the new read offset (1)
-    assert.strictEqual(toUnsigned(at(buf, 0)), 0x42);
-    assert.strictEqual(toUnsigned(at(buf, 1)), 0x43);
+  it('should return the correct byte for each index without moving the read pointer', function () {
+    // Verify the initial read offset.
+    assert.strictEqual(buffer.read, 0);
+
+    // Expected bytes at each position.
+    const expected = [0x01, 0x02, 0x03, 0xFF];
+    expected.forEach((val, idx) => {
+      assert.strictEqual(buffer.at(idx), val, `byte at index ${idx}`);
+    });
+
+    // Ensure the read pointer is still at 0.
+    assert.strictEqual(buffer.read, 0);
   });
 
-  it('DataBuffer.at - out‑of‑bounds positive index', function () {
-    const buf = new node_forge.util.DataBuffer();
-    // Fixed stray `.buf` in the chain
-    buf.putByte(0x01).putByte(0x02).putByte(0x03);
-    // index 3 is beyond the written bytes → 0
-    assert.strictEqual(at(buf, 3), 0);
+  it('should correctly address newly appended bytes', function () {
+    // Append three more bytes.
+    buffer.putByte(0xAA).putByte(0xBB).putByte(0xCC);
+    // Total length is now 7 bytes.
+    const expected = [0x01, 0x02, 0x03, 0xFF, 0xAA, 0xBB, 0xCC];
+    expected.forEach((val, idx) => {
+      assert.strictEqual(buffer.at(idx), val, `byte at index ${idx} after appending`);
+    });
+    // Verify that out‑of‑bounds still throws.
+    assert.throws(() => buffer.at(7), RangeError);
   });
 
-  it('DataBuffer.at - negative index', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0xAA);
-    // negative offsets throw RangeError
-    assert.throws(() => at(buf, -1), RangeError);
-  });
-
-  it('DataBuffer.at - using Uint8Array backing', function () {
-    const arr = new Uint8Array([0x00, 0x7F, 0xFF]);
-    const buf = new node_forge.util.DataBuffer(arr);
-    assert.strictEqual(toUnsigned(at(buf, 2)), 0xFF);
-  });
-
-  it('DataBuffer.at - using ArrayBuffer backing with offset', function () {
-    const raw = new Uint8Array([5, 10, 15, 20]);
-    const buf = new node_forge.util.DataBuffer(
-      raw.buffer,
-      { readOffset: 0, writeOffset: 4 }
-    );
-    assert.strictEqual(toUnsigned(at(buf, 1)), 10);
-  });
-
-  it('DataBuffer.at - after putByte and putBytes (using putByte for each byte)', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(50);
-    // add the remaining bytes one‑by‑one (avoids putBytes string issue)
-    [60, 70, 80, 100].forEach(b => buf.putByte(b));
-    // at index 3 should be the fourth byte added (value 80)
-    assert.strictEqual(toUnsigned(at(buf, 3)), 80);
-  });
-
-  it('DataBuffer.at - zero‑length buffer', function () {
-    const buf = new node_forge.util.DataBuffer();
-    assert.throws(() => at(buf, 0), RangeError);
-  });
-
-  it('DataBuffer.at - non‑numeric index', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0x11); // ensure there is at least one byte
-
-    // undefined is coerced to 0
-    assert.strictEqual(toUnsigned(at(buf, undefined)), 0x11);
-
-    // null is coerced to 0 as well
-    assert.strictEqual(toUnsigned(at(buf, null)), 0x11);
-
-    // object → coerces to NaN → treated as 0 (per node‑forge behaviour)
-    assert.strictEqual(toUnsigned(at(buf, {})), 0x11);
-
-    // numeric string – coerced to number; out of bounds → 0
-    assert.strictEqual(at(buf, "2"), 0);
-  });
-
-  it('DataBuffer.at - NaN or Infinity index', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0xAA).putByte(0xBB);
-
-    // NaN results in a RangeError in the current node‑forge implementation
-    assert.throws(() => at(buf, NaN), RangeError);
-
-    // Infinity and -Infinity are out of bounds → RangeError
-    assert.throws(() => at(buf, Infinity), RangeError);
-    assert.throws(() => at(buf, -Infinity), RangeError);
-  });
-
-  it('DataBuffer.at - non‑integer numeric index', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putByte(0x01).putByte(0x02).putByte(0x03);
-
-    // 1.5 is coerced to 1 (floor) → 0x02
-    assert.strictEqual(toUnsigned(at(buf, 1.5)), 0x02);
-
-    // -2.3 is negative → RangeError
-    assert.throws(() => at(buf, -2.3), RangeError);
-  });
-
-  it('DataBuffer.at - read pointer beyond buffer length', function () {
-    const buf = new node_forge.util.DataBuffer();
-    // corrected chaining – no stray `.buf`
-    buf.putByte(0x10).putByte(0x20).putByte(0x30);
-    // manually push read pointer past the write pointer
-    buf.read = 5; // write pointer is 3
-    // any at() is out of bounds → 0
-    assert.strictEqual(at(buf, 0), 0);
+  it('should respect truncation – bytes removed become out of bounds', function () {
+    // Truncate the last two bytes.
+    buffer.truncate(2); // removes 0x03 and 0xFF
+    // Remaining bytes: 0x01, 0x02
+    assert.strictEqual(buffer.at(0), 0x01);
+    assert.strictEqual(buffer.at(1), 0x02);
+    // Index 2 is now out of bounds.
+    assert.throws(() => buffer.at(2), RangeError);
   });
 });

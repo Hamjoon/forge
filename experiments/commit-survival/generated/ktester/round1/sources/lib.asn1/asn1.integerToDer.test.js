@@ -1,93 +1,111 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
-// No additional modules required
 
 describe('asn1.integerToDer', function () {
-  // No global setup needed for these tests
-  before(function () { });
-  beforeEach(function () { });
-  afterEach(function () { });
-  after(function () { });
+  // No special setup needed for these tests, but hooks are kept for
+  // consistency with the provided template.
+  before(function () {
+    // runs once before the suite
+  });
+
+  beforeEach(function () {
+    // runs before each test
+  });
+
+  afterEach(function () {
+    // runs after each test
+  });
+
+  after(function () {
+    // runs once after the suite
+  });
 
   /**
-   * Helper that runs integerToDer and returns the full DER encoding (tag,
-   * length, value) as a hex string.
-   * @param {number} x The integer to encode.
-   * @returns {string} Hex representation of the DER bytes.
+   * Helper to convert a ByteStringBuffer returned by integerToDer into a hex
+   * string without consuming the buffer.
    */
-  function derHex(x) {
-    // integerToDer returns a ByteStringBuffer that contains **only** the value bytes.
-    const der = node_forge.asn1.integerToDer(x);
-    const valueBytes = der.getBytes(); // the integer's value bytes
-
-    // Build the DER header (INTEGER tag = 0x02, length encoding)
-    const tagByte = String.fromCharCode(0x02);
-    const len = valueBytes.length;
-
-    let lenBytes;
-    if (len < 0x80) {
-      // short form length
-      lenBytes = String.fromCharCode(len);
-    } else {
-      // long form length – encode length in big‑endian bytes
-      let lenHex = len.toString(16);
-      if (lenHex.length % 2) lenHex = '0' + lenHex; // ensure even number of hex digits
-      const lenBuf = node_forge.util.hexToBytes(lenHex);
-      const numLenBytes = lenBuf.length;
-      lenBytes = String.fromCharCode(0x80 | numLenBytes) + lenBuf;
-    }
-
-    const derBytes = tagByte + lenBytes + valueBytes;
-    return node_forge.util.bytesToHex(derBytes);
+  function bufferToHex(buf) {
+    // `bytes()` returns the remaining bytes as a string without altering the buffer.
+    return node_forge.util.bytesToHex(buf.bytes());
   }
 
-  it('should encode small positive integers (single byte)', function () {
-    // 0 => 0x02 0x01 0x00
-    assert.strictEqual(derHex(0), '020100');
-    // 1 => 0x02 0x01 0x01
-    assert.strictEqual(derHex(1), '020101');
-    // 127 => 0x02 0x01 0x7F
-    assert.strictEqual(derHex(127), '02017f');
+  it('should encode 0 as a single zero byte', function () {
+    const der = node_forge.asn1.integerToDer(0);
+    assert.strictEqual(bufferToHex(der), '00');
   });
 
-  it('should encode small negative integers (single byte)', function () {
-    // -1 => 0x02 0x01 0xFF
-    assert.strictEqual(derHex(-1), '0201ff');
-    // -128 => 0x02 0x01 0x80
-    assert.strictEqual(derHex(-128), '020180');
+  it('should encode positive small integers (0‑127) using one byte', function () {
+    const der = node_forge.asn1.integerToDer(127);
+    assert.strictEqual(bufferToHex(der), '7f');
   });
 
-  it('should encode integers that need two bytes', function () {
-    // 128 => 0x02 0x02 0x00 0x80 (leading 0 to keep positive)
-    assert.strictEqual(derHex(128), '02020080');
-    // -129 => 0x02 0x02 0xFF 0x7F
-    assert.strictEqual(derHex(-129), '0202ff7f');
+  it('should encode 128 with a leading zero to indicate positive sign', function () {
+    const der = node_forge.asn1.integerToDer(128);
+    assert.strictEqual(bufferToHex(der), '0080');
   });
 
-  it('should encode integers that need three bytes', function () {
-    // 0x8000 (32768) => 0x02 0x03 0x00 0x80 0x00
-    assert.strictEqual(derHex(32768), '0203008000');
-    // -32769 => 0x02 0x03 0xFF 0x7F 0xFF
-    assert.strictEqual(derHex(-32769), '0203ff7fff');
+  it('should encode -128 as a single byte (two’s complement)', function () {
+    const der = node_forge.asn1.integerToDer(-128);
+    assert.strictEqual(bufferToHex(der), '80');
   });
 
-  it('should encode integers that need four bytes', function () {
-    // 0x800000 (8388608) => 0x02 0x04 0x00 0x80 0x00 0x00
-    assert.strictEqual(derHex(8388608), '020400800000');
-    // -8388609 => 0x02 0x04 0xFF 0x7F 0xFF 0xFF
-    assert.strictEqual(derHex(-8388609), '0204ff7fffff');
+  it('should encode -129 with two bytes (sign‑extended)', function () {
+    const der = node_forge.asn1.integerToDer(-129);
+    assert.strictEqual(bufferToHex(der), 'ff7f');
   });
 
-  it('should encode the full 32‑bit range', function () {
-    // Max positive 32‑bit signed int: 0x7FFFFFFF
-    assert.strictEqual(derHex(0x7fffffff), '02047fffffff');
-    // Min negative 32‑bit signed int: -0x80000000
-    // Correct DER encoding: tag 0x02, length 0x04, value 0x80 00 00 00
-    assert.strictEqual(derHex(-0x80000000), '020480000000');
+  it('should encode the maximum 32‑bit signed integer (0x7fffffff)', function () {
+    const der = node_forge.asn1.integerToDer(0x7fffffff);
+    // 0x7fffffff = 2147483647 -> needs 4 bytes, no leading zero needed
+    assert.strictEqual(bufferToHex(der), '7fffffff');
   });
 
-  it('should throw an error for integers larger than 32‑bit', function () {
-    assert.throws(() => node_forge.asn1.integerToDer(0x80000000), /Integer too large/);
-    assert.throws(() => node_forge.asn1.integerToDer(-0x80000001), /Integer too large/);
+  it('should encode the minimum 32‑bit signed integer (‑0x80000000)', function () {
+    const der = node_forge.asn1.integerToDer(-0x80000000);
+    // -0x80000000 = -2147483648 -> 4‑byte two’s complement
+    assert.strictEqual(bufferToHex(der), '80000000');
   });
+
+  it('should throw an error for integers larger than 32‑bits (positive)', function () {
+    assert.throws(() => {
+      node_forge.asn1.integerToDer(0x80000000); // 2^31, out of range
+    }, /Integer too large/);
+  });
+
+  it('should throw an error for integers larger than 32‑bits (negative)', function () {
+    assert.throws(() => {
+      node_forge.asn1.integerToDer(-0x80000001); // less than -2^31
+    }, /Integer too large/);
+  });
+
+    it('encodes integers according to DER rules and validates error handling', function () {
+        testCases.forEach(function (tc) {
+          const x = tc.input;
+          const desc = tc.description;
+    
+          // Cases that expect an error are identified by an object with an `error` field.
+          if (tc.expected && typeof tc.expected === 'object' && 'error' in tc.expected) {
+            assert.throws(
+              () => {
+                node_forge.asn1.integerToDer(x);
+              },
+              function (err) {
+                // Verify that the error message contains the expected text.
+                const msgOk = err && typeof err.message === 'string' &&
+                  err.message.includes(tc.expected.error);
+                // Verify that the error object carries the original integer value.
+                const intOk = err && ('integer' in err) && Object.is(err.integer, tc.expected.integer);
+                return msgOk && intOk;
+              },
+              desc
+            );
+          } else {
+            // Normal encoding case – compare the hex representation.
+            const der = node_forge.asn1.integerToDer(x);
+            const actualHex = bufferToHex(der).toUpperCase();
+            const expectedHex = tc.expected.toUpperCase();
+            assert.strictEqual(actualHex, expectedHex, desc);
+          }
+        });
+      });
 });

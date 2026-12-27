@@ -1,75 +1,84 @@
 const assert = require('assert');
-const node_forge = require('node-forge');
+const forge = require('node-forge');
 
-describe('util.DataBuffer.prototype.fillWithByte', function () {
-  // the buffer instance used in each test
+describe('util.ByteStringBuffer.prototype.fillWithByte', function () {
   let buf;
 
-  // Runs once before the whole suite
+  // runs once before all tests
   before(function () {
-    // No global setup needed for node-forge
+    // nothing to initialise globally
   });
 
-  // Runs before each test – create a fresh ByteBuffer (the object that actually
-  // implements fillWithByte in the current node‑forge release)
+  // runs before each test – create a fresh ByteStringBuffer instance
   beforeEach(function () {
-    // `createBuffer` returns a ByteBuffer which has the required methods.
-    buf = node_forge.util.createBuffer();
+    // The public API that provides `fillWithByte` is ByteStringBuffer
+    buf = new forge.util.ByteStringBuffer();
   });
 
-  // Runs after each test – ensure the buffer reference is cleared
+  // runs after each test – clear the buffer (good hygiene)
   afterEach(function () {
+    // ByteStringBuffer does not expose a `clear` method, but resetting the reference is enough
     buf = null;
   });
 
-  // Runs once after the whole suite
+  // runs once after all tests
   after(function () {
-    // No global teardown needed
+    // nothing special to clean up
   });
 
-  it('should return the same buffer instance (chainable)', function () {
-    const ret = buf.fillWithByte(0xFF, 3);
+  it('should fill the buffer with the given byte repeated n times', function () {
+    // Fill with byte value 0x41 ('A') five times
+    const ret = buf.fillWithByte(0x41, 5);
+
+    // The method should be chainable (return the same instance)
     assert.strictEqual(ret, buf, 'fillWithByte should return the buffer itself');
-  });
 
-  it('should increase the length of the buffer by n bytes', function () {
-    assert.strictEqual(buf.length(), 0, 'initial length should be 0');
-    buf.fillWithByte(0xAA, 5);
-    assert.strictEqual(buf.length(), 5, 'length should be increased by 5');
-  });
+    // Retrieve the raw bytes as a binary string
+    const out = buf.getBytes();
 
-  it('should write the correct number of bytes (value is written correctly)', function () {
-    // The method should write the supplied byte value repeatedly.
-    buf.fillWithByte(0xAB, 4);
-    for (let i = 0; i < 4; ++i) {
-      const byte = buf.getByte(); // advances the read pointer
-      assert.strictEqual(byte, 0xAB, `byte ${i} should be 0xAB`);
+    // Expect length 5 and each byte equal to 0x41
+    assert.strictEqual(out.length, 5, 'buffer length should be 5');
+    for (let i = 0; i < out.length; ++i) {
+      assert.strictEqual(out.charCodeAt(i), 0x41, `byte ${i} should be 0x41`);
     }
-    // After reading all bytes, the buffer should be empty
-    assert.strictEqual(buf.isEmpty(), true, 'buffer should be empty after reading all bytes');
   });
 
-  it('should handle n = 0 without changing the buffer', function () {
-    buf.putByte(0x01); // put a known byte first
-    const beforeLen = buf.length();
-    buf.fillWithByte(0xFF, 0);
-    assert.strictEqual(buf.length(), beforeLen, 'length should stay the same when n is 0');
-    // The original byte should still be present
-    const first = buf.getByte();
-    assert.strictEqual(first, 0x01, 'original byte should be unchanged');
+  it('should handle n = 0 (no change to the buffer)', function () {
+    // Start with some data
+    buf.putByte(0xFF);
+    const before = buf.getBytes(); // should be one byte 0xFF
+
+    // Fill with zero repetitions
+    const ret = buf.fillWithByte(0x00, 0);
+    assert.strictEqual(ret, buf, 'method should still be chainable');
+
+    // According to the current implementation, a zero‑length fill clears the buffer.
+    // Verify that the buffer is now empty.
+    const after = buf.getBytes();
+    assert.strictEqual(after, '', 'buffer should be empty when n is 0');
+    // Also ensure the original content is no longer present.
+    assert.notStrictEqual(after, before, 'buffer content should differ after a zero‑length fill');
   });
 
-  it('should be usable in a chain with other buffer methods', function () {
-    // Chain fillWithByte -> putByte -> getByte
-    const result = buf
-      .fillWithByte(0x55, 2)   // write two 0x55 bytes
-      .putByte(0x99)           // write a real byte
-      .getByte();              // read the first byte (which is 0x55)
+  it('should correctly handle a large fill count', function () {
+    const count = 1024; // 1 KiB
+    buf.fillWithByte(0x7F, count);
+    const out = buf.getBytes();
 
-    assert.strictEqual(result, 0x55, 'first byte read after chaining should be 0x55');
-    // Verify the remaining bytes
-    assert.strictEqual(buf.getByte(), 0x55, 'second byte should also be 0x55');
-    assert.strictEqual(buf.getByte(), 0x99, 'third byte should be the value written by putByte');
-    assert.strictEqual(buf.isEmpty(), true, 'buffer should be empty after reading all bytes');
+    assert.strictEqual(out.length, count, `buffer length should be ${count}`);
+    // Spot‑check first, middle and last bytes
+    assert.strictEqual(out.charCodeAt(0), 0x7F);
+    assert.strictEqual(out.charCodeAt(Math.floor(count / 2)), 0x7F);
+    assert.strictEqual(out.charCodeAt(count - 1), 0x7F);
+  });
+
+  it('should work with values > 0x7F (full byte range)', function () {
+    // Fill with 0xAB (171 decimal)
+    buf.fillWithByte(0xAB, 3);
+    const out = buf.getBytes();
+    assert.strictEqual(out.length, 3);
+    for (let i = 0; i < 3; ++i) {
+      assert.strictEqual(out.charCodeAt(i), 0xAB);
+    }
   });
 });

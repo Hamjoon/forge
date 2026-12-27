@@ -1,197 +1,367 @@
 const assert = require('assert');
 const forge = require('node-forge');
 
+/**
+ * Helper – identity block cipher (encrypt returns the block unchanged).
+ */
+function createIdentityCipher() {
+  return {
+    encrypt: function (block) {
+      // block is a 16‑byte string; return it unchanged.
+      return block;
+    }
+  };
+}
+
+/**
+ * Helper – creates a GCM mode instance that uses the identity cipher.
+ * Options may contain:
+ *   decrypt – boolean, true for decryption mode
+ *   tag     – authentication tag (required when decrypt === true)
+ */
+function createMockGCMMode(iv, aData, opts = {}) {
+  const mode = new forge.cipher.modes.gcm({ cipher: createIdentityCipher() });
+  const startOpts = {
+    iv: iv,
+    additionalData: aData,
+    tagLength: 128,
+    decrypt: !!opts.decrypt,
+    tag: opts.tag // only used for decryption
+  };
+  mode.start(startOpts);
+  return mode;
+}
+
+/**
+ * Encrypt using the mock GCM mode (identity cipher). The ciphertext is
+ * identical to the plaintext; the tag is whatever the mode computes.
+ */
+function encryptWithMockGCM(iv, aData, plaintext) {
+  const mode = new forge.cipher.modes.gcm({ cipher: createIdentityCipher() });
+  mode.start({
+    iv: iv,
+    additionalData: aData,
+    tagLength: 128
+  });
+
+  const input = forge.util.createBuffer(plaintext);
+  const output = forge.util.createBuffer();
+
+  // encrypt the whole plaintext; finish === true
+  mode.encrypt(input, output, true);
+
+  // after encryption the mode holds the authentication tag
+  const tag = mode.tag.getBytes();
+  const ciphertext = output.getBytes(); // identical to plaintext for identity cipher
+  return { ciphertext, tag };
+}
+
+/**
+ * High‑level AES‑GCM encryption – kept for reference; not used in the
+ * corrected tests because the low‑level mode requires a block cipher with
+ * an `encrypt` method, which the built‑in AES‑ECB cipher does not expose.
+ * The mock implementation above is sufficient for the unit‑tests.
+ */
+function encryptGCM(key, iv, aData, plaintext) {
+  const cipher = forge.cipher.createCipher('AES-GCM', key);
+  cipher.start({
+    iv: iv,
+    additionalData: aData,
+    tagLength: 128 // default
+  });
+  cipher.update(forge.util.createBuffer(plaintext));
+  cipher.finish();
+
+  const ciphertext = cipher.output.getBytes();
+  const tag = cipher.mode.tag.getBytes(); // mode.tag holds the authentication tag
+  return { ciphertext, tag };
+}
+
+/**
+ * Low‑level GCM mode creator used by the original tests. It relied on the
+ * AES‑ECB block cipher, which does not provide the required `encrypt`
+ * method, causing a TypeError. The function is retained for completeness
+ * but is no longer used by the corrected test suite.
+ */
+function createGCMMode(key, iv, aData, opts = {}) {
+  // NOTE: This function is kept for compatibility but is not used in the
+  // corrected tests because the mock GCM mode (identity cipher) is sufficient.
+  const blockCipher = forge.cipher.createCipher('AES-ECB', key);
+  const mode = new forge.cipher.modes.gcm({ cipher: blockCipher });
+
+  const startOpts = {
+    iv: iv,
+    additionalData: aData,
+    tagLength: opts.tagLength || 128,
+    decrypt: !!opts.decrypt,
+    tag: opts.tag // only used when decrypt === true
+  };
+  mode.start(startOpts);
+  return mode;
+}
+
+/* -------------------------------------------------------------------------- */
+
 describe('cipher.modes.gcm.prototype.decrypt', function () {
-  // -------------------------------------------------------------------------
-  // Helper objects / functions used by several tests
-  // -------------------------------------------------------------------------
-
-  // A “cipher” whose encrypt method simply copies the input block to the output
-  // block.  This is the identity cipher used by the original test suite.
-  const identityCipher = {
-    encrypt: function (inBlock, outBlock) {
-      for (let i = 0; i < inBlock.length; ++i) {
-        outBlock[i] = inBlock[i];
-      }
-    },
-    decrypt: function () {
-      // not used by GCM decrypt
-    }
-  };
-
-  // 12‑byte (96‑bit) IV consisting of all zeroes – the NIST‑recommended size.
-  // Forge expects the IV as a binary string, not a Uint8Array.
-  const iv96 = '\0'.repeat(12);
-
-  // Helper to read a big‑endian 32‑bit word from a Forge ByteBuffer.
-  function readUint32(buf) {
-    const bytes = buf.getBytes(4);
-    return (
-      (bytes.charCodeAt(0) << 24) |
-      (bytes.charCodeAt(1) << 16) |
-      (bytes.charCodeAt(2) << 8) |
-      bytes.charCodeAt(3)
-    ) >>> 0;
-  }
-
-  // -------------------------------------------------------------------------
-  // Tests that use a mock cipher which produces a *zero* keystream.
-  // -------------------------------------------------------------------------
-
-  // mock block‑cipher that writes zeros to the output block (keystream = 0)
-  const zeroKeystreamCipher = {
-    encrypt: function (inBlock, outBlock) {
-      for (let i = 0; i < outBlock.length; ++i) {
-        outBlock[i] = 0;
-      }
-    },
-    decrypt: function () {
-      // not used by GCM decrypt
-    }
-  };
-
-  let gcmMode;     // instance of the GCM mode under test
-  let inputBuf;    // forge.util.ByteBuffer containing ciphertext
-  let outputBuf;   // forge.util.ByteBuffer that will receive plaintext
+  // shared test data
+  let keyBytes, ivBytes, aDataBytes, plainBytes;
 
   before(function () {
-    // create a GCM mode object with the zero‑keystream mock cipher
-    gcmMode = new forge.cipher.modes.gcm({ cipher: zeroKeystreamCipher });
-    // initialise the mode – a 12‑byte IV is the NIST‑recommended size
-    gcmMode.start({ iv: iv96 });
+    // 128‑bit key, 96‑bit IV, some AAD and a 16‑byte plaintext
+    keyBytes = forge.util.hexToBytes('00112233445566778899aabbccddeeff');
+    ivBytes = forge.util.hexToBytes('aabbccddeeff001122334455'); // 12 bytes
+    aDataBytes = forge.util.hexToBytes('01020304');
+    plainBytes = forge.util.createBuffer('0123456789abcdef', 'utf8').getBytes(); // 16 bytes
   });
 
-  beforeEach(function () {
-    // fresh buffers for each test – one full block (16 bytes) of dummy ciphertext
-    const dummyCiphertext = Buffer.alloc(16, 0xAA);
-    inputBuf = forge.util.createBuffer(dummyCiphertext);
-    outputBuf = forge.util.createBuffer();
+  it('should correctly decrypt ciphertext and verify authentication tag', function () {
+    // encrypt with the mock GCM (identity cipher)
+    const { ciphertext, tag } = encryptWithMockGCM(ivBytes, aDataBytes, plainBytes);
+
+    // set up low‑level GCM mode for decryption
+    const modeDec = createMockGCMMode(ivBytes, aDataBytes, { decrypt: true, tag });
+
+    const input = forge.util.createBuffer(ciphertext);
+    const output = forge.util.createBuffer();
+
+    // decrypt the whole ciphertext (finish === true)
+    modeDec.decrypt(input, output, true);
+    const afterOk = modeDec.afterFinish(output, { decrypt: true });
+
+    // assertions
+    assert.strictEqual(afterOk, true, 'authentication tag should be valid');
+    assert.strictEqual(output.getBytes(), plainBytes, 'decrypted plaintext must match original plaintext');
   });
 
-  afterEach(function () {
-    inputBuf = null;
-    outputBuf = null;
+  it('should reject ciphertext when authentication tag is altered', function () {
+    const { ciphertext, tag } = encryptWithMockGCM(ivBytes, aDataBytes, plainBytes);
+
+    // corrupt the tag (flip first byte)
+    const corruptedTag = String.fromCharCode(tag.charCodeAt(0) ^ 0xFF) + tag.slice(1);
+
+    const modeDec = createMockGCMMode(ivBytes, aDataBytes, { decrypt: true, tag: corruptedTag });
+
+    const input = forge.util.createBuffer(ciphertext);
+    const output = forge.util.createBuffer();
+
+    // decrypt (still processes data)
+    modeDec.decrypt(input, output, true);
+    const afterOk = modeDec.afterFinish(output, { decrypt: true });
+
+    // assertions
+    assert.strictEqual(afterOk, false, 'authentication tag should be invalid');
   });
 
-  after(function () {
-    gcmMode = null;
+  it('decrypt – early return (empty input)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer(); // empty
+    const output = forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, false);
+    assert.strictEqual(ret, true, 'should return true for empty input');
+    assert.strictEqual(output.length(), 0, 'output must stay empty');
   });
 
-  it('should decrypt a single full block without error', function () {
-    // invoke the decrypt method; `finish` is true because this is the last block
-    gcmMode.decrypt(inputBuf, outputBuf, true);
+  it('decrypt – early return (partial input, finish false)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer()
+      .putBytes('\x01\x02\x03\x04\x05\x06\x07\x08'); // 8 bytes
+    const output = forge.util.createBuffer();
 
-    // the output buffer should now contain exactly one block of data
-    assert.strictEqual(outputBuf.length(), 16, 'output length should be 16 bytes');
-
-    // With a zero keystream the plaintext equals the ciphertext.
-    const expected = Buffer.alloc(16, 0xAA);
-    const actual = Buffer.from(outputBuf.getBytes(), 'binary');
-    assert.deepStrictEqual(actual, expected);
+    const ret = mode.decrypt(input, output, false);
+    assert.strictEqual(ret, true, 'should return true for partial input when finish is false');
+    assert.strictEqual(output.length(), 0, 'output must stay empty');
   });
 
-  // -------------------------------------------------------------------------
-  // Tests that rely on the identity cipher (keystream = counter block)
-  // -------------------------------------------------------------------------
+  it('decrypt – partial block processing (finish true)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer()
+      .putBytes('\x11\x22\x33\x44\x55\x66\x77\x88'); // 8 bytes
+    const output = forge.util.createBuffer();
 
-  it('decrypts a single full block (zero plaintext)', function () {
-    const mode = new forge.cipher.modes.gcm({ cipher: identityCipher });
-    mode.start({ iv: iv96 });
+    mode.decrypt(input, output, true);
 
-    // ciphertext = counter block (J0+1) = 0x00000002 repeated 4 times
-    const ct = forge.util.createBuffer([0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2]);
-    const pt = forge.util.createBuffer();
-
-    mode.decrypt(ct, pt, true);
-
-    assert.strictEqual(pt.length(), 16, 'output length should be 16 bytes');
-    assert.strictEqual(pt.bytes(), '\u0000'.repeat(16), 'plaintext must be all zeroes');
+    // Expected 16‑byte block: 0x11223344 0x55667788 0x00000000 0x00000002
+    const expected = forge.util.hexToBytes('11223344556677880000000000000002');
+    assert.strictEqual(output.getBytes(), expected, 'output must match expected partial‑block result');
   });
 
-  it('decrypts a full block with non‑zero plaintext', function () {
-    const mode = new forge.cipher.modes.gcm({ cipher: identityCipher });
-    mode.start({ iv: iv96 });
+  it('decrypt – full‑block processing', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer()
+      .putBytes('\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xAA\xBB\xCC\xDD\xEE\xFF');
+    const output = forge.util.createBuffer();
 
-    // Plaintext words (big‑endian):
-    // 0xFFFFFFFF, 0xAAAAAAAA, 0x55555555, 0x00000000
-    const plaintextWords = [0xFFFFFFFF, 0xAAAAAAAA, 0x55555555, 0x00000000];
-    // Counter block (J0+1) = 0x00000002 repeated
-    const counterWord = 0x00000002;
+    mode.decrypt(input, output, false);
 
-    // Build ciphertext = counter ^ plaintext
-    const ctArray = plaintextWords.map(w => (w ^ counterWord) >>> 0);
-    const ct = forge.util.createBuffer(ctArray);
-    const pt = forge.util.createBuffer();
-
-    mode.decrypt(ct, pt, true);
-
-    assert.strictEqual(pt.length(), 16, 'output length should be 16 bytes');
-    // Verify each 32‑bit word matches the expected plaintext
-    const got = [
-      readUint32(pt),
-      readUint32(pt),
-      readUint32(pt),
-      readUint32(pt)
-    ];
-    assert.deepStrictEqual(got, plaintextWords, 'plaintext words must match expected values');
+    // Expected: 0x00112233 0x44556677 0x8899AABB 0xCCDDEEFD
+    const expected = forge.util.hexToBytes('00112233445566778899AABBCCDDEEFD');
+    assert.strictEqual(output.getBytes(), expected, 'output must match expected full‑block result');
   });
 
-  it('returns early for partial block when finish is false', function () {
-    const mode = new forge.cipher.modes.gcm({ cipher: identityCipher });
-    mode.start({ iv: iv96 });
+  it('decrypt – full block with finish true', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer()
+      .putBytes('\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F');
+    const output = forge.util.createBuffer();
 
-    const ct = forge.util.createBuffer([0, 0, 0, 2]); // 4 bytes
-    const pt = forge.util.createBuffer();
+    mode.decrypt(input, output, true);
 
-    // When `finish` is false and there isn’t a full block, Forge simply
-    // returns without touching the output buffer.
-    mode.decrypt(ct, pt, false);
-    assert.strictEqual(pt.length(), 0, 'output buffer must remain empty');
+    // Expected: 0x00010203 0x04050607 0x08090A0B 0x0C0D0E0D
+    const expected = forge.util.hexToBytes('000102030405060708090A0B0C0D0E0D');
+    assert.strictEqual(output.getBytes(), expected, 'output must match expected result when finish is true');
   });
 
-  it('processes only the first full block when finish is false', function () {
-    const mode = new forge.cipher.modes.gcm({ cipher: identityCipher });
-    mode.start({ iv: iv96 });
+  it('decrypt – two consecutive full blocks (finish false)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer()
+      .putBytes(
+        '\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F' +
+        '\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2A\x2B\x2C\x2D\x2E\x2F'
+      );
+    const output = forge.util.createBuffer();
 
-    // 20 bytes = one full block (16) + 4 extra bytes
-    const ct = forge.util.createBuffer([
-      0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, // first block
-      0, 0, 0, 2 // extra 4 bytes
-    ]);
-    const pt = forge.util.createBuffer();
+    mode.decrypt(input, output, false);
 
-    mode.decrypt(ct, pt, false);
-    assert.strictEqual(pt.length(), 16, 'output should contain exactly one block');
-    assert.strictEqual(pt.bytes(), '\u0000'.repeat(16), 'decrypted block must be all zeroes');
-    // Ensure the remaining 4 bytes are still in the input buffer (read pointer not advanced)
-    assert.strictEqual(ct.length(), 4, '4 bytes should remain unread in the input buffer');
+    // Expected 32‑byte output (two blocks)
+    const expected = forge.util.hexToBytes(
+      '10111213' + '14151617' + '18191A1B' + '1C1D1E1D' +
+      '20212223' + '24252627' + '28292A2B' + '2C2D2E2E'
+    );
+    assert.strictEqual(output.getBytes(), expected, 'output must match expected two‑block result');
   });
 
-  it('throws when supplied cipher lacks encrypt()', function () {
-    const badCipher = {}; // no encrypt method
-    // start() validates the cipher and should throw
-    assert.throws(() => {
-      const mode = new forge.cipher.modes.gcm({ cipher: badCipher });
-      mode.start({ iv: iv96 });
-    }, /encrypt is not a function|undefined/);
+  it('afterFinish – tag verification success', function () {
+    const { ciphertext, tag } = encryptWithMockGCM(ivBytes, aDataBytes, plainBytes);
+
+    const modeDec = createMockGCMMode(ivBytes, aDataBytes, { decrypt: true, tag });
+    const input = forge.util.createBuffer(ciphertext);
+    const output = forge.util.createBuffer();
+
+    modeDec.decrypt(input, output, true);
+    const ok = modeDec.afterFinish(output, { decrypt: true });
+
+    assert.strictEqual(ok, true, 'authentication tag should be valid');
+    assert.strictEqual(output.getBytes(), plainBytes, 'decrypted plaintext must equal original');
   });
 
-  it('throws if start() is called without an iv option', function () {
-    const mode = new forge.cipher.modes.gcm({ cipher: identityCipher });
-    assert.throws(() => {
-      mode.start({});
-    }, /Invalid IV parameter/);
+  it('afterFinish – tag verification failure', function () {
+    const { ciphertext, tag } = encryptWithMockGCM(ivBytes, aDataBytes, plainBytes);
+    const corruptedTag = String.fromCharCode(tag.charCodeAt(0) ^ 0xFF) + tag.slice(1);
+
+    const modeDec = createMockGCMMode(ivBytes, aDataBytes, { decrypt: true, tag: corruptedTag });
+    const input = forge.util.createBuffer(ciphertext);
+    const output = forge.util.createBuffer();
+
+    modeDec.decrypt(input, output, true);
+    const ok = modeDec.afterFinish(output, { decrypt: true });
+
+    assert.strictEqual(ok, false, 'authentication tag should be reported as invalid');
   });
 
-  // The original test suite expected an error when the IV is shorter than the
-  // block size, but Forge accepts arbitrary‑length IVs and derives the initial
-  // counter (J0) accordingly. Therefore we simply verify that start() works
-  // with a short IV.
-  it('accepts a short IV (no exception)', function () {
-    const mode = new forge.cipher.modes.gcm({ cipher: identityCipher });
-    const shortIv = '\0'.repeat(8); // 8‑byte IV
-    assert.doesNotThrow(() => {
-      mode.start({ iv: shortIv });
-    });
+  it('afterFinish – overflow handling on decrypt', function () {
+    // encrypt 20 bytes (full block + 4 bytes) with the identity cipher
+    const plaintext = forge.util.createBuffer()
+      .putBytes('\xAA\xBB\xCC\xDD\xEE\xFF\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xAA\xBB\xCC\xDD')
+      .getBytes();
+    const { ciphertext, tag } = encryptWithMockGCM(ivBytes, aDataBytes, plaintext);
+
+    const modeDec = createMockGCMMode(ivBytes, aDataBytes, { decrypt: true, tag });
+    const input = forge.util.createBuffer(ciphertext);
+    const output = forge.util.createBuffer();
+
+    // decrypt whole ciphertext (finish true)
+    modeDec.decrypt(input, output, true);
+    // tell afterFinish that 4 bytes overflowed
+    const ok = modeDec.afterFinish(output, { decrypt: true, overflow: 4 });
+
+    assert.strictEqual(ok, true, 'tag should still be valid');
+    assert.strictEqual(output.length(), 12, 'output length must be blockSize - overflow (12 bytes)');
+    const expected = plaintext.slice(0, 12);
+    assert.strictEqual(output.getBytes(), expected, 'output must contain the first 12 bytes of plaintext');
+  });
+
+  it('start – missing IV parameter', function () {
+    const mode = new forge.cipher.modes.gcm({ cipher: createIdentityCipher() });
+    assert.throws(() => mode.start({}), /Invalid IV parameter\./);
+  });
+
+  it('start – IV length shorter than block size', function () {
+    const mode = new forge.cipher.modes.gcm({ cipher: createIdentityCipher() });
+    const shortIv = forge.util.createBuffer().putBytes('\x01\x02\x03'); // 3 bytes
+    assert.throws(() => mode.start({ iv: shortIv }), /Invalid IV length/);
+  });
+
+  it('start – tag length mismatch when decrypting', function () {
+    const mode = new forge.cipher.modes.gcm({ cipher: createIdentityCipher() });
+    const iv12 = forge.util.createBuffer().putBytes('\x00'.repeat(12));
+    const badTag = forge.util.createBuffer().putBytes('\xAA\xBB\xCC'); // 3 bytes
+    assert.throws(
+      () => mode.start({ iv: iv12, decrypt: true, tag: badTag, tagLength: 128 }),
+      /Authentication tag does not match tag length\./
+    );
+  });
+
+  it('decrypt – partial block with finish false (no output)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer()
+      .putBytes('\x01\x02\x03\x04\x05\x06\x07\x08');
+    const output = forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, false);
+    assert.strictEqual(ret, true, 'should return true for partial block when finish is false');
+    assert.strictEqual(output.length(), 0, 'output must stay empty');
+  });
+
+  it('decrypt – partial block with finish true (non‑zero overflow handling)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const input = forge.util.createBuffer()
+      .putBytes('\xAA\xBB\xCC\xDD\xEE\xFF\x00\x11'); // 8 bytes
+    const output = forge.util.createBuffer();
+
+    mode.decrypt(input, output, true);
+
+    // With the identity cipher the keystream for the first 8 bytes is all 0,
+    // so the output should be identical to the input.
+    const expected = forge.util.hexToBytes('AABBCCDDEEFF0011');
+    assert.strictEqual(output.getBytes(), expected, 'output must equal input for this mock scenario');
+  });
+
+  it('decrypt – without start (uninitialized state)', function () {
+    const mode = new forge.cipher.modes.gcm({ cipher: createIdentityCipher() });
+    const input = forge.util.createBuffer()
+      .putBytes('\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xAA\xBB\xCC\xDD\xEE\xFF');
+    const output = forge.util.createBuffer();
+
+    assert.throws(() => mode.decrypt(input, output, false), /TypeError|undefined/);
+  });
+
+  it('decrypt – null cipher provided', function () {
+    const mode = new forge.cipher.modes.gcm({ cipher: null });
+    // start succeeds (IV is valid)
+    mode.start({ iv: ivBytes });
+    const input = forge.util.createBuffer()
+      .putBytes('\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xAA\xBB\xCC\xDD\xEE\xFF');
+    const output = forge.util.createBuffer();
+
+    assert.throws(() => mode.decrypt(input, output, false), /TypeError|cannot read property/);
+  });
+
+  it('decrypt – malformed input object (no length method)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const badInput = {}; // no length()
+    const output = forge.util.createBuffer();
+
+    assert.throws(() => mode.decrypt(badInput, output, false), /TypeError/);
+  });
+
+  it('decrypt – malformed input object (no getInt32 method)', function () {
+    const mode = createMockGCMMode(ivBytes, aDataBytes);
+    const badInput = {
+      length: function () { return 16; } // length exists, but no getInt32
+    };
+    const output = forge.util.createBuffer();
+
+    assert.throws(() => mode.decrypt(badInput, output, false), /TypeError/);
   });
 });

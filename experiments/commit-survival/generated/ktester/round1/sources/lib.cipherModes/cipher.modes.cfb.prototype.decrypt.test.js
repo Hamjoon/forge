@@ -1,352 +1,413 @@
 const assert = require('assert');
-const forge = require('node-forge');
-
-const modes = forge.cipher.modes;
-
-// a dummy cipher that "encrypts" any block to all‑zero bytes
-const dummyCipher = {
-  encrypt: function (input, output) {
-    // `input` may be a forge ByteStringBuffer, a Node Buffer, or a string.
-    let len;
-    if (input && typeof input.length === 'function') {
-      // forge ByteStringBuffer
-      len = input.length();
-    } else if (input && typeof input.length === 'number') {
-      // Node Buffer, Uint8Array, etc.
-      len = input.length;
-    } else if (typeof input === 'string') {
-      len = input.length;
-    } else {
-      len = 0;
-    }
-    // write `len` zero bytes to the output buffer
-    output.putBytes('\x00'.repeat(len));
-  }
-};
+const node_forge = require('node-forge');
 
 describe('cipher.modes.cfb.prototype.decrypt', function () {
-  // shared test data
-  let keyStr;      // raw key bytes as a string
-  let ivStr;       // raw iv bytes as a string
-  let plainStr;   // original plaintext as a plain string
-  let plaintext;  // Forge byte buffer (used for encryption)
-  let ciphertext; // Forge byte buffer (produced each beforeEach)
+  let mode;          // instance of CFB mode
+  let input;         // forge buffer containing ciphertext
+  let output;        // forge buffer that will receive plaintext
+  const blockSize = 16; // 128‑bit block size
 
-  // Helper to convert a string to a Forge byte buffer
-  const strToBuffer = (str) => forge.util.createBuffer(str, 'utf8');
+  // simple mock block cipher that just copies its input to output
+  const mockCipher = {
+    encrypt: function (inBlock, outBlock) {
+      for (let i = 0; i < inBlock.length; ++i) {
+        outBlock[i] = inBlock[i];
+      }
+    },
+    // decrypt is never called by CFB (it always uses encrypt)
+    decrypt: function () {}
+  };
+
+  // helper: creates a forge buffer from an array of byte values (0‑255)
+  function bufferFromBytes(bytes) {
+    const buf = node_forge.util.createBuffer();
+    bytes.forEach(b => buf.putByte(b));
+    return buf;
+  }
+
+  // helper: returns an array of byte values from a forge buffer
+  function bytesFromBuffer(buf) {
+    const str = buf.getBytes();
+    const arr = [];
+    for (let i = 0; i < str.length; ++i) {
+      arr.push(str.charCodeAt(i) & 0xff);
+    }
+    return arr;
+  }
 
   before(function () {
-    // Deterministic key/IV (hex → raw bytes string)
-    keyStr = forge.util.hexToBytes('00112233445566778899aabbccddeeff');
-    ivStr = forge.util.hexToBytes('0102030405060708090a0b0c0d0e0f10');
-
-    // Example plaintext (multiple of block size and also a non‑multiple case)
-    plainStr = 'The quick brown fox jumps over the lazy dog';
-    plaintext = strToBuffer(plainStr);
+    // nothing global to set up
   });
 
   beforeEach(function () {
-    // Encrypt the plaintext using CFB mode – this will exercise the
-    // internal `encrypt` implementation which in turn uses the same mode
-    // object we want to test.
-    const encryptor = forge.cipher.createCipher('AES-CFB', keyStr);
-    encryptor.start({ iv: forge.util.createBuffer(ivStr, 'raw') });
-    encryptor.update(plaintext);
-    encryptor.finish();
-    ciphertext = encryptor.output; // Forge byte buffer
+    // initialise a fresh CFB mode instance for each test
+    mode = new node_forge.cipher.modes.cfb({
+      cipher: mockCipher,
+      blockSize: blockSize
+    });
 
-    // Clone to avoid side‑effects (Forge reuses buffers)
-    ciphertext = forge.util.createBuffer(ciphertext.getBytes());
+    // IV: 16‑byte sequence 0x00 … 0x0f
+    const ivBytes = Array.from({ length: blockSize }, (_, i) => i);
+    const ivBuffer = bufferFromBytes(ivBytes);
+    mode.start({ iv: ivBuffer });
+
+    // ciphertext: each byte is ivByte XOR 0xFF (just an arbitrary pattern)
+    const ciphertextBytes = ivBytes.map(b => b ^ 0xff);
+    input = bufferFromBytes(ciphertextBytes);
+    output = node_forge.util.createBuffer(); // empty output buffer
   });
 
   afterEach(function () {
-    ciphertext = null;
+    // clear references – not strictly required but keeps the test tidy
+    mode = null;
+    input = null;
+    output = null;
   });
 
   after(function () {
-    keyStr = null;
-    ivStr = null;
-    plaintext = null;
-    plainStr = null;
+    // no global teardown needed
   });
 
-  it('should correctly decrypt data encrypted with CFB mode', function () {
-    // Create a decipher using the same key and IV
-    const decipher = forge.cipher.createDecipher('AES-CFB', keyStr);
-    decipher.start({ iv: forge.util.createBuffer(ivStr, 'raw') });
-    decipher.update(ciphertext);
-    const ok = decipher.finish();
-
-    // The high‑level API should report success
-    assert.strictEqual(ok, true, 'Decipher.finish() should return true');
-
-    // The output of the decipher must match the original plaintext
-    const decrypted = decipher.output;
-    assert.strictEqual(
-      decrypted.getBytes(),
-      plainStr,
-      'Decrypted output should equal original plaintext'
-    );
-  });
-
-  it('should handle partial (non‑block‑aligned) input correctly', function () {
-    // Create a short plaintext that is not a multiple of the block size
-    const shortPlain = strToBuffer('ABC'); // 3 bytes
-
-    // Encrypt the short plaintext
-    const enc = forge.cipher.createCipher('AES-CFB', keyStr);
-    enc.start({ iv: forge.util.createBuffer(ivStr, 'raw') });
-    enc.update(shortPlain);
-    enc.finish();
-    const shortCipher = forge.util.createBuffer(enc.output.getBytes());
-
-    // Decrypt the short ciphertext
-    const dec = forge.cipher.createDecipher('AES-CFB', keyStr);
-    dec.start({ iv: forge.util.createBuffer(ivStr, 'raw') });
-    dec.update(shortCipher);
-    const ok = dec.finish();
-
-    assert.strictEqual(ok, true, 'Decipher.finish() should succeed for short input');
-    assert.strictEqual(
-      dec.output.getBytes(),
-      shortPlain.getBytes(),
-      'Decrypted short output should equal original short plaintext'
-    );
-  });
-
-  it('CFB mode – decrypt – early‑exit when no input', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-
-    const input = forge.util.createBuffer(); // empty
-    const output = forge.util.createBuffer();
-    const ret = mode.decrypt(input, output, false);
-
-    // The method should return true and must not modify the output.
-    assert.strictEqual(ret, true, 'decrypt should return true for empty input');
-    assert.strictEqual(output.length(), 0, 'output must stay empty');
-  });
-
-  it('CFB mode – decrypt – full‑block processing (no prior partial bytes)', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-
-    const input = forge.util.createBuffer('\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f', 'raw');
-    const output = forge.util.createBuffer();
-
-    mode.decrypt(input, output, false);
-
-    // Since dummyCipher encrypts to all‑zero, output must equal the input bytes.
-    assert.strictEqual(output.bytes(), input.bytes(),
-      'output should be XOR of input with zeroed encrypted IV (i.e. equal to input)');
-
-    // After a full block the internal _inBlock must hold the raw ciphertext.
-    const expectedInts = [0x10111213, 0x14151617, 0x18191a1b, 0x1c1d1e1f];
-    assert.deepStrictEqual(mode._inBlock, expectedInts,
-      '_inBlock should be updated with the raw ciphertext block');
-  });
-
-  it('CFB mode – decrypt – first partial block, finish = false', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-
-    const input = forge.util.createBuffer('\x01\x02\x03\x04', 'raw'); // 4 bytes
-    const output = forge.util.createBuffer();
-
-    const ret = mode.decrypt(input, output, false);
-
-    // According to the implementation `partialBytes` becomes 4 and the method
-    // returns true (early‑exit). No bytes are written because the previous
-    // partial count is 0.
-    assert.strictEqual(ret, true, 'decrypt should return true for early partial block');
-    assert.strictEqual(output.length(), 0, 'output must stay empty for the first partial call');
-    assert.strictEqual(mode._partialBytes, 4, '_partialBytes should be set to the computed partial bytes');
-  });
-
-  it('CFB mode – decrypt – continuation of a partial block, finish = false', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-    // Simulate a previous call that left 12 bytes buffered
-    mode._partialBytes = 12;
-    mode._partialOutput = forge.util.createBuffer();
-
-    const input = forge.util.createBuffer(
-      '\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14', 'raw');
-    const output = forge.util.createBuffer();
-
-    mode.decrypt(input, output, false);
-
-    // After processing, only the remaining 4 bytes should be emitted.
-    assert.strictEqual(output.bytes().length, 4,
-      'output should contain the 4 bytes that complete the previous partial block');
-    assert.strictEqual(mode._partialBytes, 0, '_partialBytes must be reset to 0');
-  });
-
-  it('CFB mode – decrypt – final partial block, finish = true', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-
-    const input = forge.util.createBuffer('\xaa\xbb\xcc\xdd', 'raw'); // 4 bytes
-    const output = forge.util.createBuffer();
-
+  it('should correctly decrypt a single full block using the mock cipher', function () {
+    // Perform decryption; finish = true because we have no more data
     mode.decrypt(input, output, true);
 
-    // All 4 bytes must be emitted because finish === true.
-    assert.strictEqual(output.bytes().length, 4,
-      'output should contain all 4 bytes of the final partial block');
-    assert.strictEqual(mode._partialBytes, 0, '_partialBytes must be cleared after final block');
+    // Expected plaintext = ciphertext XOR IV (since mockCipher is identity)
+    const ivBytes = Array.from({ length: blockSize }, (_, i) => i);
+    const ciphertextBytes = ivBytes.map(b => b ^ 0xff);
+    const expectedPlain = ciphertextBytes.map((c, idx) => c ^ ivBytes[idx]);
+
+    const actualPlain = bytesFromBuffer(output);
+    assert.deepStrictEqual(actualPlain, expectedPlain);
   });
 
-  it('CFB mode – decrypt – full block after previous partial block (partialBytes > 0)', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
+  it('should correctly handle multiple blocks (stateful chaining)', function () {
+    // Prepare two blocks of ciphertext
+    const ivBytes = Array.from({ length: blockSize }, (_, i) => i);
+    const block1 = ivBytes.map(b => b ^ 0xaa);
+    const block2 = ivBytes.map(b => b ^ 0x55);
+    const allCipher = block1.concat(block2);
+    input = bufferFromBytes(allCipher);
+    output = node_forge.util.createBuffer();
+
+    // Decrypt the first block (finish = false) and then the second (finish = true)
+    mode.decrypt(input, output, false);
+    mode.decrypt(input, output, true);
+
+    // Compute expected plaintext manually:
+    // first block: block1 XOR IV
+    const plain1 = block1.map((c, i) => c ^ ivBytes[i]);
+    // second block: block2 XOR block1 (because CFB uses previous ciphertext as IV)
+    const plain2 = block2.map((c, i) => c ^ block1[i]);
+    const expectedPlain = plain1.concat(plain2);
+
+    const actualPlain = bytesFromBuffer(output);
+    assert.deepStrictEqual(actualPlain, expectedPlain);
+  });
+
+  it('CFB.decrypt – empty input (early‑return)', function () {
+    input = node_forge.util.createBuffer('');
+    output = node_forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, false);
+    assert.strictEqual(ret, true, 'should return true');
+    assert.deepStrictEqual(bytesFromBuffer(output), [], 'output must stay empty');
+    // internal state must not change
+    assert.strictEqual(mode._partialBytes, 0);
+    assert.ok(Array.isArray(mode._inBlock), '_inBlock should still be an array');
+  });
+
+  it('CFB.decrypt – full‑block, no prior partial bytes', function () {
+    const plain = Array.from({ length: blockSize }, (_, i) => i + 1);
+    input = bufferFromBytes(plain);
+    output = node_forge.util.createBuffer();
+
+    // decrypt (finish = false) – should process the block and return undefined
+    const ret = mode.decrypt(input, output, false);
+    assert.strictEqual(ret, undefined);
+
+    // Expected: ciphertext XOR encrypted IV (IV encrypted = IV because mock)
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const expected = plain.map((c, i) => c ^ iv[i]);
+
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    assert.strictEqual(mode._partialBytes, 0, '_partialBytes stays 0');
+    // _inBlock should now hold the raw ciphertext block
+    const inBlockBytes = [];
+    mode._inBlock.forEach(w => {
+      inBlockBytes.push((w >>> 24) & 0xff);
+      inBlockBytes.push((w >>> 16) & 0xff);
+      inBlockBytes.push((w >>> 8) & 0xff);
+      inBlockBytes.push(w & 0xff);
+    });
+    assert.deepStrictEqual(inBlockBytes, plain);
+  });
+
+  it('CFB.decrypt – partial block, not finished', function () {
+    const partial = [0x01, 0x02, 0x03, 0x04]; // 4 bytes
+    input = bufferFromBytes(partial);
+    output = node_forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, false);
+    assert.strictEqual(ret, true, 'should return true for partial block');
+
+    // Encrypted IV = IV (identity); XOR first 4 bytes
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const expectedPartial = partial.map((b, i) => b ^ iv[i]);
+
+    // Only 4 bytes should be emitted; _partialBytes becomes 4 (bytes processed)
+    assert.deepStrictEqual(bytesFromBuffer(output), expectedPartial);
+    assert.strictEqual(mode._partialBytes, partial.length,
+      `_partialBytes should be ${partial.length}`);
+    // _inBlock must stay the original IV because block never completed
+    const inBlockBytes = [];
+    mode._inBlock.forEach(w => {
+      inBlockBytes.push((w >>> 24) & 0xff);
+      inBlockBytes.push((w >>> 16) & 0xff);
+      inBlockBytes.push((w >>> 8) & 0xff);
+      inBlockBytes.push(w & 0xff);
+    });
+    assert.deepStrictEqual(inBlockBytes, iv);
+  });
+
+  it('CFB.decrypt – partial block, finish = true', function () {
+    const partial = [0x01, 0x02, 0x03, 0x04];
+    input = bufferFromBytes(partial);
+    output = node_forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, true);
+    assert.strictEqual(ret, undefined, 'should not return true when finish');
+
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const expected = partial.map((b, i) => b ^ iv[i]);
+
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    assert.strictEqual(mode._partialBytes, 0, '_partialBytes reset to 0');
+    // _inBlock stays unchanged (block never completed)
+    const inBlockBytes = [];
+    mode._inBlock.forEach(w => {
+      inBlockBytes.push((w >>> 24) & 0xff);
+      inBlockBytes.push((w >>> 16) & 0xff);
+      inBlockBytes.push((w >>> 8) & 0xff);
+      inBlockBytes.push(w & 0xff);
+    });
+    assert.deepStrictEqual(inBlockBytes, iv);
+  });
+
+  it('CFB.decrypt – previous partial bytes present', function () {
+    // simulate a prior call that left 8 pending bytes
     mode._partialBytes = 8;
-    mode._partialOutput = forge.util.createBuffer();
 
-    const input = forge.util.createBuffer(
-      '\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f', 'raw');
-    const output = forge.util.createBuffer();
-
-    mode.decrypt(input, output, false);
-
-    // 8 bytes were already buffered, so the remaining 8 bytes are emitted.
-    assert.strictEqual(output.bytes().length, 8,
-      'output should contain the 8 bytes that complete the previous partial block');
-    assert.strictEqual(mode._partialBytes, 0, '_partialBytes must be reset to 0');
-  });
-
-  it('CFB mode – decrypt – full‑block processing with finish = true (no prior partial bytes)', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-
-    const input = forge.util.createBuffer('\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f', 'raw');
-    const output = forge.util.createBuffer();
-
-    mode.decrypt(input, output, true);
-
-    // With a zeroed encrypted IV the output must equal the input.
-    assert.strictEqual(output.bytes(), input.bytes(),
-      'output should be the XOR of input with zeroed encrypted IV (i.e. equal to input)');
-  });
-
-  it('CFB mode – decrypt – full‑block after previous partial block with finish = true', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-    mode._partialBytes = 6;
-    mode._partialOutput = forge.util.createBuffer();
-
-    const input = forge.util.createBuffer(
-      '\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f', 'raw');
-    const output = forge.util.createBuffer();
-
-    mode.decrypt(input, output, true);
-
-    // 6 bytes were buffered; the remaining 10 bytes are emitted.
-    assert.strictEqual(output.bytes().length, 10,
-      'output should contain the 10 bytes that complete the previous partial block');
-    assert.strictEqual(mode._partialBytes, 0, '_partialBytes must be cleared after final block');
-  });
-
-  it('CFB mode – decrypt – final partial block when previous partial bytes exist (finish = true)', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-    mode._partialBytes = 5;
-    mode._partialOutput = forge.util.createBuffer();
-
-    const input = forge.util.createBuffer('\x01\x02\x03\x04\x05\x06\x07\x08', 'raw'); // 8 bytes
-    const output = forge.util.createBuffer();
-
-    mode.decrypt(input, output, true);
-
-    // 5 bytes were already buffered, leaving 3 new bytes.
-    assert.strictEqual(output.bytes().length, 3,
-      'output should contain the 3 bytes that complete the previous partial block');
-    assert.strictEqual(mode._partialBytes, 0, '_partialBytes must be cleared after final block');
-  });
-
-  it('CFB mode – decrypt – full‑block processing with custom blockSize (8 bytes)', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 8 });
-    mode.start({ iv: forge.util.createBuffer('\x00\x11\x22\x33\x44\x55\x66\x77', 'raw') });
-
-    const input = forge.util.createBuffer('\xaa\xbb\xcc\xdd\xee\xff\x00\x11', 'raw');
-    const output = forge.util.createBuffer();
+    const block = Array.from({ length: blockSize }, (_, i) => i + 1);
+    input = bufferFromBytes(block);
+    output = node_forge.util.createBuffer();
 
     mode.decrypt(input, output, false);
 
-    // Zeroed encrypted IV => output must equal input.
-    assert.strictEqual(output.bytes(), input.bytes(),
-      'output should equal the input for a zero‑encrypted IV with blockSize 8');
+    // XOR of block with IV (identity encryption) yields block ^ iv
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const xorBlock = block.map((b, i) => b ^ iv[i]);
+
+    // First 8 bytes are discarded, last 8 bytes should be emitted
+    const expected = xorBlock.slice(8);
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    assert.strictEqual(mode._partialBytes, 0, '_partialBytes cleared');
+
+    // _inBlock should now be the raw ciphertext block
+    const inBlockBytes = [];
+    mode._inBlock.forEach(w => {
+      inBlockBytes.push((w >>> 24) & 0xff);
+      inBlockBytes.push((w >>> 16) & 0xff);
+      inBlockBytes.push((w >>> 8) & 0xff);
+      inBlockBytes.push(w & 0xff);
+    });
+    assert.deepStrictEqual(inBlockBytes, block);
   });
 
-  it('CFB mode – decrypt – internal _inBlock update after full block', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-
-    const input = forge.util.createBuffer('\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f', 'raw');
-    const output = forge.util.createBuffer();
-
-    mode.decrypt(input, output, false);
-
-    const expected = [0x10111213, 0x14151617, 0x18191a1b, 0x1c1d1e1f];
-    assert.deepStrictEqual(mode._inBlock, expected,
-      '_inBlock must contain the raw ciphertext block after decryption');
-  });
-
-  it('CFB mode – decrypt – call without start (null _inBlock)', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 }); // start NOT called
-    const input = forge.util.createBuffer('\x01\x02\x03\x04', 'raw');
-    const output = forge.util.createBuffer();
+  it('CFB.decrypt – throws when start not called', function () {
+    // create a fresh mode but deliberately skip start()
+    const unstarted = new node_forge.cipher.modes.cfb({
+      cipher: mockCipher,
+      blockSize: blockSize
+    });
+    const buf = bufferFromBytes([0x01, 0x02, 0x03, 0x04]);
 
     assert.throws(() => {
-      mode.decrypt(input, output, false);
-    });
+      unstarted.decrypt(buf, node_forge.util.createBuffer(), false);
+    }, /Invalid IV parameter|TypeError/);
   });
 
-  it('CFB mode – decrypt – null input buffer', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-    const output = forge.util.createBuffer();
+  it('CFB.decrypt – multiple full blocks in a single input (only first block processed)', function () {
+    const block1 = Array(blockSize).fill(0x00);
+    const block2 = [
+      0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+      0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00
+    ];
+    input = bufferFromBytes(block1.concat(block2));
+    output = node_forge.util.createBuffer();
+
+    mode.decrypt(input, output, false);
+
+    // Since mockCipher encrypts IV (which is 0..15) to itself,
+    // XOR of block1 with IV yields block1 ^ iv
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const expected = block1.map((b, i) => b ^ iv[i]);
+
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    // Input buffer should still contain the second block (read pointer at 16)
+    assert.strictEqual(input.read, blockSize, 'input.read should point after first block');
+    // _partialBytes stays 0 and _inBlock updated to first ciphertext block
+    assert.strictEqual(mode._partialBytes, 0);
+    const inBlockBytes = [];
+    mode._inBlock.forEach(w => {
+      inBlockBytes.push((w >>> 24) & 0xff);
+      inBlockBytes.push((w >>> 16) & 0xff);
+      inBlockBytes.push((w >>> 8) & 0xff);
+      inBlockBytes.push(w & 0xff);
+    });
+    assert.deepStrictEqual(inBlockBytes, block1);
+  });
+
+  it('CFB.decrypt – partial block with existing _partialBytes and finish = true', function () {
+    // previous call left 5 pending bytes
+    mode._partialBytes = 5;
+
+    const inputBytes = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+    input = bufferFromBytes(inputBytes);
+    output = node_forge.util.createBuffer();
+
+    mode.decrypt(input, output, true);
+
+    // Encrypted IV = IV; XOR of first 6 bytes with IV yields:
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const xorFull = inputBytes.map((b, i) => b ^ iv[i]);
+
+    // First 5 bytes are already pending, so only the 6th byte should be emitted
+    const expected = [xorFull[5]];
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    assert.strictEqual(mode._partialBytes, 0, '_partialBytes reset');
+    // Block never completed, _inBlock unchanged
+    const inBlockBytes = [];
+    mode._inBlock.forEach(w => {
+      inBlockBytes.push((w >>> 24) & 0xff);
+      inBlockBytes.push((w >>> 16) & 0xff);
+      inBlockBytes.push((w >>> 8) & 0xff);
+      inBlockBytes.push(w & 0xff);
+    });
+    assert.deepStrictEqual(inBlockBytes, iv);
+  });
+
+  it('CFB.decrypt – empty input with finish = true (early‑return)', function () {
+    input = node_forge.util.createBuffer('');
+    output = node_forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, true);
+    assert.strictEqual(ret, true);
+    assert.deepStrictEqual(bytesFromBuffer(output), [], 'output stays empty');
+    assert.strictEqual(mode._partialBytes, 0);
+  });
+
+  it('CFB.decrypt – start with IV supplied as a string and decrypt a full block', function () {
+    const ivString = '\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f';
+    const cfb = new node_forge.cipher.modes.cfb({
+      cipher: mockCipher,
+      blockSize: blockSize
+    });
+    cfb.start({ iv: ivString });
+
+    const ciphertext = [
+      0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11,
+      0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99
+    ];
+    input = bufferFromBytes(ciphertext);
+    output = node_forge.util.createBuffer();
+
+    cfb.decrypt(input, output, false);
+
+    // IV encrypted = IV (identity), so output = ciphertext XOR IV
+    const ivBytes = Array.from({ length: blockSize }, (_, i) => i);
+    const expected = ciphertext.map((c, i) => c ^ ivBytes[i]);
+
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    assert.strictEqual(cfb._partialBytes, 0);
+    // _inBlock should now be the raw ciphertext block
+    const inBlockBytes = [];
+    cfb._inBlock.forEach(w => {
+      inBlockBytes.push((w >>> 24) & 0xff);
+      inBlockBytes.push((w >>> 16) & 0xff);
+      inBlockBytes.push((w >>> 8) & 0xff);
+      inBlockBytes.push(w & 0xff);
+    });
+    assert.deepStrictEqual(inBlockBytes, ciphertext);
+  });
+
+  it('CFB.decrypt – throws when cipher is not provided', function () {
+    const cfbNoCipher = new node_forge.cipher.modes.cfb({
+      blockSize: blockSize // no cipher option
+    });
+    const ivBytes = Array.from({ length: blockSize }, (_, i) => i);
+    cfbNoCipher.start({ iv: bufferFromBytes(ivBytes) });
+
+    const buf = bufferFromBytes([0x01, 0x02, 0x03, 0x04,
+                                 0x05, 0x06, 0x07, 0x08,
+                                 0x09, 0x0a, 0x0b, 0x0c,
+                                 0x0d, 0x0e, 0x0f, 0x10]);
+
+    assert.throws(() => {
+      cfbNoCipher.decrypt(buf, node_forge.util.createBuffer(), false);
+    }, /encrypt is not a function|TypeError/);
+  });
+
+  it('CFB.decrypt – handles 1‑byte input (partial block, not finished)', function () {
+    input = node_forge.util.createBuffer('\x01');
+    output = node_forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, false);
+    assert.strictEqual(ret, true);
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const expected = [0x01 ^ iv[0]];
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    assert.strictEqual(mode._partialBytes, 1);
+  });
+
+  it('CFB.decrypt – handles 3‑byte input with finish = true (partial block, finished)', function () {
+    input = node_forge.util.createBuffer('\x01\x02\x03');
+    output = node_forge.util.createBuffer();
+
+    const ret = mode.decrypt(input, output, true);
+    assert.strictEqual(ret, undefined);
+    const iv = Array.from({ length: blockSize }, (_, i) => i);
+    const expected = [0x01 ^ iv[0], 0x02 ^ iv[1], 0x03 ^ iv[2]];
+    assert.deepStrictEqual(bytesFromBuffer(output), expected);
+    assert.strictEqual(mode._partialBytes, 0);
+  });
+
+  it('CFB.decrypt – throws when input is not a forge buffer (null)', function () {
+    output = node_forge.util.createBuffer();
 
     assert.throws(() => {
       mode.decrypt(null, output, false);
-    });
+    }, /cannot read property 'length'|TypeError/);
   });
 
-  it('CFB mode – decrypt – null output buffer', function () {
-    const mode = new modes.cfb({ cipher: dummyCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-    const input = forge.util.createBuffer('\x01\x02\x03\x04', 'raw');
-
-    assert.throws(() => {
-      mode.decrypt(input, null, false);
-    });
-  });
-
-  it('CFB mode – decrypt – cipher object missing encrypt method', function () {
-    const badCipher = {}; // no encrypt()
-    const mode = new modes.cfb({ cipher: badCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-    const input = forge.util.createBuffer('\x01\x02\x03\x04', 'raw');
-    const output = forge.util.createBuffer();
-
-    assert.throws(() => {
-      mode.decrypt(input, output, false);
-    });
-  });
-
-  it('CFB mode – decrypt – cipher.encrypt throws its own error', function () {
+  it('CFB.decrypt – propagates error thrown by underlying cipher.encrypt', function () {
     const badCipher = {
       encrypt: function () {
-        throw new Error('cipher failure');
-      }
+        throw new Error('cipher error');
+      },
+      decrypt: function () {}
     };
-    const mode = new modes.cfb({ cipher: badCipher, blockSize: 16 });
-    mode.start({ iv: forge.util.createBuffer('000102030405060708090a0b0c0d0e0f', 'raw') });
-    const input = forge.util.createBuffer('\x01\x02\x03\x04', 'raw');
-    const output = forge.util.createBuffer();
+    const badMode = new node_forge.cipher.modes.cfb({
+      cipher: badCipher,
+      blockSize: blockSize
+    });
+    const ivBytes = Array.from({ length: blockSize }, (_, i) => i);
+    badMode.start({ iv: bufferFromBytes(ivBytes) });
+
+    const buf = bufferFromBytes(Array(blockSize).fill(0x00));
 
     assert.throws(() => {
-      mode.decrypt(input, output, false);
-    }, /cipher failure/);
+      badMode.decrypt(buf, node_forge.util.createBuffer(), false);
+    }, /cipher error/);
   });
 });

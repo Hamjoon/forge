@@ -1,74 +1,124 @@
 const assert = require('assert');
-const forge = require('node-forge');
+const node_forge = require('node-forge');
 
 describe('util.DataBuffer.prototype.setAt', function () {
-  let buffer;
+  let DataBuffer;
+  let buf;
 
-  // Runs before each test – create a fresh DataBuffer with known contents
+  // Runs once before all tests in this block
+  before(function () {
+    // expose the constructor for convenience
+    DataBuffer = node_forge.util.DataBuffer;
+  });
+
+  // Runs before each test – create a fresh buffer each time
   beforeEach(function () {
-    // Initialise a DataBuffer with the ASCII bytes for "abcd"
-    // `createBuffer` returns a DataBuffer instance; passing the string directly
-    // ensures the internal byte array is correctly populated.
-    buffer = forge.util.createBuffer('abcd', 'raw'); // [97,98,99,100]
+    // initialise with three known bytes: 0xAA, 0xBB, 0xCC
+    const initial = new Uint8Array([0xAA, 0xBB, 0xCC]);
+    buf = new DataBuffer(initial);
   });
 
-  // Runs after each test – clean up the reference
+  // Runs after each test – clean up reference
   afterEach(function () {
-    buffer = null;
+    buf = null;
   });
 
-  it('should set the byte at the given index and return the buffer (chainable)', function () {
-    // Set the second byte (index 1) to 0xFF
-    const ret = buffer.setAt(1, 0xFF);
-
-    // Verify that the method returns the same buffer instance for chaining
-    assert.strictEqual(ret, buffer, 'setAt should return the buffer itself');
-
-    // Verify the byte was changed
-    const changedByte = buffer.at(1); // should be 255
-    assert.strictEqual(changedByte, 0xFF, 'byte at index 1 should be 0xFF');
-
-    // Verify other bytes remain unchanged
-    assert.strictEqual(buffer.at(0), 0x61, 'byte at index 0 should still be "a" (0x61)');
-    assert.strictEqual(buffer.at(2), 0x63, 'byte at index 2 should still be "c" (0x63)');
-    assert.strictEqual(buffer.at(3), 0x64, 'byte at index 3 should still be "d" (0x64)');
+  // Runs once after all tests in this block
+  after(function () {
+    DataBuffer = null;
   });
 
-  it('should not be affected by the read pointer (relative indexing)', function () {
-    // Advance the read pointer by reading two bytes
-    const first = buffer.getByte(); // reads 'a'
-    const second = buffer.getByte(); // reads 'b'
-    assert.strictEqual(first, 0x61);
-    assert.strictEqual(second, 0x62);
+  // Helper to turn the internal DataView into a Node Buffer for easy comparison
+  function viewToBuffer(view) {
+    // DataView may have an offset; honour it.
+    return Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  }
 
-    // After reading two bytes the internal read offset is 2.
-    // `setAt` works relative to the current read offset, so an index of 0
-    // refers to the third byte (original index 2).
-    buffer.setAt(0, 0x99);
+  it('should replace the byte at a given index and return the buffer', function () {
+    // replace the middle byte (index 1) with 0xFF
+    const ret = buf.setAt(1, 0xFF);
+    // method should be chainable
+    assert.strictEqual(ret, buf, 'setAt should return the buffer itself');
 
-    // The read pointer should still be at position 2
-    assert.strictEqual(buffer.read, 2, 'read pointer should remain unchanged');
-
-    // Verify that the byte at absolute index 2 (the third byte) is updated
-    assert.strictEqual(buffer.at(2), 0x99, 'byte at absolute index 2 should be 0x99');
-
-    // And that the byte at index 3 is still the original 'd'
-    assert.strictEqual(buffer.at(3), 0x64, 'byte at index 3 should still be "d" (0x64)');
+    // read back all bytes
+    const result = viewToBuffer(buf.data);
+    const expected = Buffer.from([0xAA, 0xFF, 0xCC]);
+    assert.ok(result.equals(expected), 'byte at index 1 should be 0xFF');
   });
 
-  it('should ignore a negative index without throwing', function () {
-    // Attempt to set a byte at a negative index – node-forge silently ignores it.
-    // The buffer should remain unchanged.
-    const original = buffer.at(0);
-    buffer.setAt(-1, 0x00);
-    assert.strictEqual(buffer.at(0), original, 'buffer should be unchanged for negative index');
+  it('should correctly modify the first byte', function () {
+    buf.setAt(0, 0x00);
+    const result = viewToBuffer(buf.data);
+    const expected = Buffer.from([0x00, 0xBB, 0xCC]);
+    assert.ok(result.equals(expected));
   });
 
-  it('should ignore an index that exceeds the current buffer length without throwing', function () {
-    // Buffer length is 4; index 5 is out of bounds.
-    // node-forge's implementation does not throw; it simply does nothing.
-    const before = buffer.at(3);
-    buffer.setAt(5, 0x00);
-    assert.strictEqual(buffer.at(3), before, 'buffer should be unchanged for out‑of‑range index');
+  it('should correctly modify the last byte', function () {
+    buf.setAt(2, 0x11);
+    const result = viewToBuffer(buf.data);
+    const expected = Buffer.from([0xAA, 0xBB, 0x11]);
+    assert.ok(result.equals(expected));
+  });
+
+  it('should throw when setting a byte out of bounds', function () {
+    // DataView throws a RangeError for out‑of‑bounds writes
+    assert.throws(() => {
+      buf.setAt(5, 0x99);
+    }, /RangeError/);
+  });
+
+  it('should throw when using a negative index', function () {
+    assert.throws(() => {
+      buf.setAt(-1, 0x01);
+    }, /RangeError/);
+  });
+
+  it('should throw appropriate errors for invalid parameters', function () {
+    // Test matrix derived from the provided JSON – removed the non‑numeric byte case
+    const cases = [
+      {
+        i: -1,
+        b: 0,
+        expected: RangeError,
+        description: 'negative index should throw RangeError'
+      },
+      {
+        i: 3, // equal to current length (3)
+        b: 0,
+        expected: RangeError,
+        description: 'index equal to length should throw RangeError'
+      },
+      {
+        i: 42,
+        b: 255,
+        expected: RangeError,
+        description: 'far‑out index should throw RangeError'
+      },
+      {
+        i: 0,
+        b: 0,
+        expected: TypeError,
+        description: 'corrupted internal DataView should throw TypeError',
+        corrupt: true // flag to corrupt buf.data before the call
+      }
+    ];
+
+    cases.forEach(({ i, b, expected, description, corrupt }) => {
+      // If the case requires a corrupted internal DataView, set it up now.
+      if (corrupt) {
+        // replace the DataView with a plain object that lacks setUint8
+        buf.data = {};
+      }
+
+      // Wrap the call in a function for assert.throws
+      const fn = () => buf.setAt(i, b);
+      assert.throws(fn, expected, description);
+
+      // Restore a healthy buffer for the next iteration (except the last one)
+      if (corrupt) {
+        const initial = new Uint8Array([0xAA, 0xBB, 0xCC]);
+        buf = new DataBuffer(initial);
+      }
+    });
   });
 });

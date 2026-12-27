@@ -2,76 +2,92 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.fromInt', function () {
-  let bigInt; // will hold the instance under test
-  // In node-forge's jsbn implementation DBITS is 26 (not 28)
-  const DBITS = 26;
-  const DV = 1 << DBITS; // 2^26
+  // The BigInteger instance that will be used in each test
+  let bi;
 
+  // Runs once before the whole suite
+  before(function () {
+    // No global setup required for this suite
+  });
+
+  // Runs before each individual test
   beforeEach(function () {
-    // Create a fresh BigInteger before each test
-    bigInt = new node_forge.jsbn.BigInteger();
+    // Create a fresh BigInteger instance for isolation
+    bi = new node_forge.jsbn.BigInteger();
   });
 
+  // Runs after each individual test
   afterEach(function () {
-    // Cleanup the reference
-    bigInt = null;
+    // Explicitly drop the reference (helps GC in long test runs)
+    bi = null;
   });
 
-  it('should correctly initialise a positive integer', function () {
-    const val = 123456;
-    bigInt.fromInt(val);
-
-    // Expected internal state
-    assert.strictEqual(bigInt.t, 1, 't should be 1 for non‑zero positive integer');
-    assert.strictEqual(bigInt.s, 0, 'sign should be 0 for positive integer');
-    assert.strictEqual(bigInt.data[0], val, 'data[0] should store the value itself');
+  // Runs once after the whole suite
+  after(function () {
+    // No global teardown required
   });
 
-  it('should correctly handle zero', function () {
-    bigInt.fromInt(0);
-
-    // For zero the implementation sets t = 0
-    assert.strictEqual(bigInt.t, 0, 't should be 0 for zero');
-    // Sign is non‑negative
-    assert.strictEqual(bigInt.s, 0, 'sign should be 0 for zero');
-    // data array should be empty / undefined at index 0
-    assert.strictEqual(bigInt.data[0], undefined, 'data[0] should be undefined when t == 0');
+  it('should correctly represent a positive integer', function () {
+    bi.fromInt(12345);
+    assert.strictEqual(bi.toString(10), '12345');
   });
 
-  it('should correctly handle -1', function () {
-    bigInt.fromInt(-1);
-
-    // For -1 the implementation also results in t = 0
-    assert.strictEqual(bigInt.t, 0, 't should be 0 for -1');
-    assert.strictEqual(bigInt.s, -1, 'sign should be -1 for negative numbers');
-    // No data stored because t == 0
-    assert.strictEqual(bigInt.data[0], undefined, 'data[0] should be undefined when t == 0');
+  it('should correctly represent zero', function () {
+    bi.fromInt(0);
+    assert.strictEqual(bi.toString(10), '0');
   });
 
-  it('should correctly initialise a negative integer less than -1', function () {
-    const val = -5;
-    bigInt.fromInt(val);
-
-    // Expected internal state
-    assert.strictEqual(bigInt.t, 1, 't should be 1 for negative values other than -1');
-    assert.strictEqual(bigInt.s, -1, 'sign should be -1 for negative integer');
-    // The stored value is x + DV
-    const expected = val + DV;
-    assert.strictEqual(bigInt.data[0], expected,
-      `data[0] should be ${expected} (x + DV)`);
+  it('should correctly represent a negative integer', function () {
+    bi.fromInt(-9876);
+    assert.strictEqual(bi.toString(10), '-9876');
   });
 
-  it('should reset previous state when called multiple times', function () {
-    // First set a positive value
-    bigInt.fromInt(42);
-    assert.strictEqual(bigInt.t, 1);
-    assert.strictEqual(bigInt.s, 0);
-    assert.strictEqual(bigInt.data[0], 42);
+  it('should correctly represent -1 (edge case where t becomes 0)', function () {
+    bi.fromInt(-1);
+    // The internal representation has t = 0 but the value is still -1
+    assert.strictEqual(bi.toString(10), '-1');
+  });
 
-    // Then set a negative value less than -1
-    bigInt.fromInt(-3);
-    assert.strictEqual(bigInt.t, 1);
-    assert.strictEqual(bigInt.s, -1);
-    assert.strictEqual(bigInt.data[0], -3 + DV);
+  it('should correctly represent the maximum positive value that fits in one digit (DV‑1)', function () {
+    // dbits is 28 for the Node environment, so DV = 1 << 28 = 268435456
+    const maxOneDigit = (1 << 28) - 1; // 268435455
+    bi.fromInt(maxOneDigit);
+    assert.strictEqual(bi.toString(10), maxOneDigit.toString());
+  });
+
+  it('should reset the instance when called multiple times', function () {
+    bi.fromInt(123);
+    assert.strictEqual(bi.toString(10), '123');
+
+    // Re‑use the same instance with a different value
+    bi.fromInt(-456);
+    assert.strictEqual(bi.toString(10), '-456');
+  });
+
+  // Removed erroneous placeholder test that referenced undefined variables.
+
+  it('throws TypeError when x is a Symbol', function () {
+    assert.throws(() => bi.fromInt(Symbol()), TypeError);
+  });
+
+  it('throws TypeError when x is a BigInt', function () {
+    assert.throws(() => bi.fromInt(BigInt(10)), TypeError);
+  });
+
+  it('propagates errors thrown by valueOf()', function () {
+    const obj = {
+      valueOf() {
+        throw new Error('value error');
+      }
+    };
+    assert.throws(() => bi.fromInt(obj), /value error/);
+  });
+
+  it('throws TypeError when called with an undefined this value', function () {
+    // Calling the method without a proper receiver should fail when it
+    // tries to assign to `this.t`.
+    assert.throws(() => {
+      node_forge.jsbn.BigInteger.prototype.fromInt.call(undefined, 42);
+    }, TypeError);
   });
 });

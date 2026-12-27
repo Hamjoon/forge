@@ -2,90 +2,95 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.DataBuffer.prototype.putSignedInt', function () {
-  let buffer;
+  // -------------------------------------------------------------------------
+  //  Setup / teardown
+  // -------------------------------------------------------------------------
+  before(function () {
+    // No global setup required for the node-forge package.
+  });
 
-  // Create a fresh DataBuffer before each test
   beforeEach(function () {
-    buffer = new node_forge.util.DataBuffer();
+    // Create a fresh DataBuffer for each test case.
+    this.buf = new node_forge.util.DataBuffer();
   });
 
-  // No special global setup needed
-  before(function () {});
-
-  // No per‑test teardown needed
-  afterEach(function () {});
-
-  after(function () {});
-
-  /**
-   * Helper that compares the hex representation of the written bytes.
-   * Some implementations of DataBuffer may include trailing zeroes in the
-   * internal buffer; we therefore compare only the prefix that corresponds
-   * to the expected length.
-   */
-  function expectHex(expected) {
-    const actual = buffer.toHex().slice(0, expected.length);
-    assert.strictEqual(actual, expected);
-  }
-
-  it('should write a positive 8‑bit integer correctly', function () {
-    buffer.putSignedInt(127, 8); // 0x7F
-    expectHex('7f');
+  afterEach(function () {
+    // Explicitly drop the reference – helps the GC in long test runs.
+    this.buf = null;
   });
 
-  it('should write a negative 8‑bit integer using two\'s complement', function () {
-    buffer.putSignedInt(-1, 8); // 0xFF
-    expectHex('ff');
-
-    buffer.clear();
-    buffer.putSignedInt(-128, 8); // 0x80
-    expectHex('80');
+  after(function () {
+    // No global teardown needed.
   });
 
-  it('should write positive and negative 16‑bit integers correctly', function () {
-    buffer.putSignedInt(0x7fff, 16); // 0x7FFF
-    expectHex('7fff');
-
-    buffer.clear();
-    buffer.putSignedInt(-1, 16); // 0xFFFF
-    expectHex('ffff');
-
-    buffer.clear();
-    buffer.putSignedInt(-32768, 16); // 0x8000
-    expectHex('8000');
+  // -------------------------------------------------------------------------
+  //  Positive values
+  // -------------------------------------------------------------------------
+  it('should write a positive 8‑bit integer', function () {
+    this.buf.putSignedInt(127, 8);
+    // DataBuffer may contain trailing zeroes; compare only the written bytes.
+    assert.strictEqual(this.buf.toHex().substring(0, 2), '7f');
   });
 
-  it('should write positive and negative 24‑bit integers correctly', function () {
-    buffer.putSignedInt(0x7fffff, 24); // 0x7FFFFF
-    expectHex('7fffff');
-
-    buffer.clear();
-    buffer.putSignedInt(-1, 24); // 0xFFFFFF
-    expectHex('ffffff');
-
-    buffer.clear();
-    buffer.putSignedInt(-8388608, 24); // 0x800000
-    expectHex('800000');
+  it('should write a positive 16‑bit integer', function () {
+    this.buf.putSignedInt(0x1234, 16);
+    assert.strictEqual(this.buf.toHex().substring(0, 4), '1234');
   });
 
-  it('should write positive and negative 32‑bit integers correctly', function () {
-    buffer.putSignedInt(0x7fffffff, 32); // 0x7FFFFFFF
-    expectHex('7fffffff');
-
-    buffer.clear();
-    buffer.putSignedInt(-1, 32); // 0xFFFFFFFF
-    expectHex('ffffffff');
-
-    buffer.clear();
-    buffer.putSignedInt(-2147483648, 32); // 0x80000000
-    expectHex('80000000');
+  it('should write a positive 24‑bit integer', function () {
+    this.buf.putSignedInt(0x010203, 24);
+    assert.strictEqual(this.buf.toHex().substring(0, 6), '010203');
   });
 
-  it('should reject unsupported bit sizes', function () {
+  it('should write a positive 32‑bit integer', function () {
+    this.buf.putSignedInt(0xdeadbeef, 32);
+    assert.strictEqual(this.buf.toHex().substring(0, 8), 'deadbeef');
+  });
+
+  // -------------------------------------------------------------------------
+  //  Negative values (two’s complement)
+  // -------------------------------------------------------------------------
+  it('should write -1 as an 8‑bit signed integer', function () {
+    this.buf.putSignedInt(-1, 8);
+    assert.strictEqual(this.buf.toHex().substring(0, 2), 'ff');
+  });
+
+  it('should write -128 as an 8‑bit signed integer', function () {
+    this.buf.putSignedInt(-128, 8);
+    assert.strictEqual(this.buf.toHex().substring(0, 2), '80');
+  });
+
+  it('should write -1 as a 16‑bit signed integer', function () {
+    this.buf.putSignedInt(-1, 16);
+    assert.strictEqual(this.buf.toHex().substring(0, 4), 'ffff');
+  });
+
+  it('should write -32768 as a 16‑bit signed integer', function () {
+    this.buf.putSignedInt(-32768, 16);
+    assert.strictEqual(this.buf.toHex().substring(0, 4), '8000');
+  });
+
+  it('should write -1 as a 24‑bit signed integer', function () {
+    this.buf.putSignedInt(-1, 24);
+    assert.strictEqual(this.buf.toHex().substring(0, 6), 'ffffff');
+  });
+
+  it('should write -1 as a 32‑bit signed integer', function () {
+    this.buf.putSignedInt(-1, 32);
+    assert.strictEqual(this.buf.toHex().substring(0, 8), 'ffffffff');
+  });
+
+  it('should write -2147483648 as a 32‑bit signed integer', function () {
+    this.buf.putSignedInt(-2147483648, 32);
+    assert.strictEqual(this.buf.toHex().substring(0, 8), '80000000');
+  });
+
+  // -------------------------------------------------------------------------
+  //  Invalid bit‑size handling
+  // -------------------------------------------------------------------------
+  it('should throw an error for unsupported bit sizes', function () {
     assert.throws(() => {
-      buffer.putSignedInt(0, 12); // not 8,16,24,32
+      this.buf.putSignedInt(0, 12); // 12 is not allowed (only 8,16,24,32)
     }, /Only 8, 16, 24, or 32 bits supported/);
   });
-
-  // Removed the duplicated test that referenced undefined `testCases`.
 });

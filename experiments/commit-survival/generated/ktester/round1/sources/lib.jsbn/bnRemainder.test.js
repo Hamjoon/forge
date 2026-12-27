@@ -2,69 +2,111 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.remainder', function () {
-  /** @type {typeof node_forge.jsbn.BigInteger} */
   let BigInteger;
-  /** @type {any} */
-  let a, b;
 
   // Load the constructor once for the whole suite
   before(function () {
+    // The jsbn implementation is exposed under node_forge.jsbn
     BigInteger = node_forge.jsbn.BigInteger;
   });
 
-  // Create fresh operands before each test
-  beforeEach(function () {
-    // defaults are cleared; each test will set its own values
-    a = null;
-    b = null;
-  });
+  // No per‑test state to initialise
+  beforeEach(function () {});
 
-  // Release references after each test (helps GC in long suites)
-  afterEach(function () {
-    a = null;
-    b = null;
-  });
+  // No per‑test cleanup required
+  afterEach(function () {});
 
-  after(function () {
-    // No global teardown required
-  });
+  // No suite‑wide teardown required
+  after(function () {});
 
   it('should return the correct remainder for positive numbers', function () {
-    a = new BigInteger('20', 10); // dividend
-    b = new BigInteger('6', 10);  // divisor
+    const a = new BigInteger('10', 10);
+    const b = new BigInteger('3', 10);
     const r = a.remainder(b);
-    // 20 % 6 = 2
-    assert.strictEqual(r.toString(10), '2');
+    assert.strictEqual(r.toString(10), '1');
   });
 
-  it('should return the dividend when divisor is larger', function () {
-    a = new BigInteger('7', 10);
-    b = new BigInteger('42', 10);
+  it('should return a signed remainder for a negative dividend (as implemented by jsbn)', function () {
+    const a = new BigInteger('-10', 10);
+    const b = new BigInteger('3', 10);
     const r = a.remainder(b);
-    // 7 % 42 = 7
-    assert.strictEqual(r.toString(10), '7');
+    // jsbn returns the signed remainder, i.e., -10 % 3 => -1
+    assert.strictEqual(r.toString(10), '-1');
   });
 
-  it('should preserve the sign of a negative dividend', function () {
-    a = new BigInteger('-20', 10);
-    b = new BigInteger('6', 10);
+  it('should handle a negative divisor by returning a remainder with the divisor\'s sign', function () {
+    const a = new BigInteger('10', 10);
+    const b = new BigInteger('-3', 10);
     const r = a.remainder(b);
-    // In jsbn, remainder keeps the sign of the dividend: -20 % 6 = -2
-    assert.strictEqual(r.toString(10), '-2');
+    // 10 mod -3 => 1 (the algorithm keeps the sign of the divisor)
+    assert.strictEqual(r.toString(10), '1');
   });
 
-  it('should return zero when dividend is a multiple of divisor', function () {
-    a = new BigInteger('100', 10);
-    b = new BigInteger('25', 10);
+  it('should return the dividend when divisor is larger than dividend', function () {
+    const a = new BigInteger('5', 10);
+    const b = new BigInteger('10', 10);
+    const r = a.remainder(b);
+    assert.strictEqual(r.toString(10), '5');
+  });
+
+  it('should return zero when dividend is zero', function () {
+    const a = new BigInteger('0', 10);
+    const b = new BigInteger('7', 10);
     const r = a.remainder(b);
     assert.strictEqual(r.toString(10), '0');
   });
 
-  it('should return zero when divisor is zero (behaviour defined by jsbn)', function () {
-    a = new BigInteger('123', 10);
-    b = new BigInteger('0', 10);
+  it('should work with large numbers (hex representation)', function () {
+    // 0xFFFFFFFFFFFFFFFF (18446744073709551615) % 0x100000000 (4294967296) = 0xFFFFFFFF
+    const a = new BigInteger('FFFFFFFFFFFFFFFF', 16);
+    const b = new BigInteger('100000000', 16);
     const r = a.remainder(b);
-    // jsbn returns a zero‑length BigInteger which prints as "0"
+    assert.strictEqual(r.toString(16).toUpperCase(), 'FFFFFFFF');
+  });
+
+  // -----------------------------------------------------------------
+  // Additional sanity checks (duplicate of the above but kept for completeness)
+  // -----------------------------------------------------------------
+  it('sanity: should return the correct remainder for positive numbers', function () {
+    const a = new BigInteger('10', 10);
+    const b = new BigInteger('3', 10);
+    const r = a.remainder(b);
+    assert.strictEqual(r.toString(10), '1');
+  });
+
+  it('sanity: should return a signed remainder for a negative dividend (as implemented by jsbn)', function () {
+    const a = new BigInteger('-10', 10);
+    const b = new BigInteger('3', 10);
+    const r = a.remainder(b);
+    // jsbn returns the signed remainder, i.e., -10 % 3 => -1
+    assert.strictEqual(r.toString(10), '-1');
+  });
+
+  it('sanity: should handle a negative divisor by returning a remainder with the divisor\'s sign', function () {
+    const a = new BigInteger('10', 10);
+    const b = new BigInteger('-3', 10);
+    const r = a.remainder(b);
+    assert.strictEqual(r.toString(10), '1');
+  });
+
+  it('sanity: should return the dividend when divisor is larger than dividend', function () {
+    const a = new BigInteger('5', 10);
+    const b = new BigInteger('10', 10);
+    const r = a.remainder(b);
+    assert.strictEqual(r.toString(10), '5');
+  });
+
+  it('sanity: should return zero when dividend is zero', function () {
+    const a = new BigInteger('0', 10);
+    const b = new BigInteger('7', 10);
+    const r = a.remainder(b);
     assert.strictEqual(r.toString(10), '0');
+  });
+
+  it('sanity: should work with large numbers (hex representation)', function () {
+    const a = new BigInteger('FFFFFFFFFFFFFFFF', 16);
+    const b = new BigInteger('100000000', 16);
+    const r = a.remainder(b);
+    assert.strictEqual(r.toString(16).toUpperCase(), 'FFFFFFFF');
   });
 });

@@ -7,17 +7,17 @@
   },
   "environment_rerun_unit": "method attempts; derived groups inherit their source observations",
   "status": "completed",
-  "finished": "2026-12-26T22:31:35.378270+00:00",
+  "finished": "2026-12-27T03:55:10.099535+00:00",
   "denominators": {
     "dev": 815,
     "ouedraogo": 3339,
-    "ktester": 3791,
+    "ktester": 3993,
     "testpilot": 2243
   },
   "final_survivors": {
     "dev": 810,
     "ouedraogo": 1278,
-    "ktester": 3310,
+    "ktester": 3425,
     "testpilot": 848
   },
   "model_rounds": {
@@ -45,7 +45,7 @@
       "stopped": "max-rounds"
     },
     "ktester": {
-      "config_hash": "29f430315f4c8a6d507ff86c70a41694183d1ac5d30568e335c7bb20ff9f447f",
+      "config_hash": "a563fa9c67dd8c903a3d2228cd1f4e161e09a2849f36916c58a0bbe2b6e8d888",
       "rounds": [
         {
           "round": 1,
@@ -53,11 +53,11 @@
           "funnel": {
             "files": 387,
             "files_with_tests": 387,
-            "tests": 3791,
-            "kept": 3791,
+            "tests": 3993,
+            "kept": 3993,
             "uncountable": []
           },
-          "model_calls": 2736
+          "model_calls": 2675
         }
       ],
       "stopped": "max-rounds"
@@ -268,9 +268,9 @@
   "phase_seconds": {
     "prepare": 99.351,
     "scope": 6.118,
-    "generate": 3818.17,
-    "survive": 18537.468,
-    "cover": 362.912
+    "generate": 4871.231,
+    "survive": 2199.052,
+    "cover": 343.104
   },
   "final_verification": {
     "transition_identity": true,
@@ -417,14 +417,14 @@
         "executable": 1042,
         "dev": 470,
         "ouedraogo": 502,
-        "ktester": 531,
+        "ktester": 551,
         "testpilot": 529
       },
       "scope": {
         "executable": 1042,
         "dev": 470,
         "ouedraogo": 502,
-        "ktester": 531,
+        "ktester": 551,
         "testpilot": 529
       },
       "other": {
@@ -439,13 +439,13 @@
       "all": {
         "dev": 469,
         "ouedraogo": 476,
-        "ktester": 521,
+        "ktester": 536,
         "testpilot": 519
       },
       "scope": {
         "dev": 469,
         "ouedraogo": 476,
-        "ktester": 521,
+        "ktester": 536,
         "testpilot": 519
       },
       "other": {
@@ -459,13 +459,13 @@
       "all": {
         "dev": 5,
         "ouedraogo": 27,
-        "ktester": 127,
+        "ktester": 132,
         "testpilot": 20
       },
       "scope": {
         "dev": 5,
         "ouedraogo": 27,
-        "ktester": 127,
+        "ktester": 132,
         "testpilot": 20
       },
       "other": {
@@ -501,28 +501,28 @@
         "executable": 545,
         "dev": 404,
         "ouedraogo": 457,
-        "ktester": 503,
+        "ktester": 468,
         "testpilot": 427
       },
       "lib/baseN.js": {
         "executable": 79,
         "dev": 73,
         "ouedraogo": 79,
-        "ktester": 79,
+        "ktester": 78,
         "testpilot": 78
       },
       "lib/cipher.js": {
         "executable": 76,
         "dev": 70,
         "ouedraogo": 69,
-        "ktester": 76,
+        "ktester": 75,
         "testpilot": 76
       },
       "lib/cipherModes.js": {
         "executable": 457,
         "dev": 439,
         "ouedraogo": 398,
-        "ktester": 451,
+        "ktester": 449,
         "testpilot": 446
       },
       "lib/des.js": {
@@ -536,7 +536,7 @@
         "executable": 734,
         "dev": 687,
         "ouedraogo": 683,
-        "ktester": 726,
+        "ktester": 721,
         "testpilot": 706
       },
       "lib/forge.js": {
@@ -557,7 +557,7 @@
         "executable": 59,
         "dev": 54,
         "ouedraogo": 59,
-        "ktester": 59,
+        "ktester": 55,
         "testpilot": 51
       },
       "lib/http.js": {
@@ -585,7 +585,7 @@
         "executable": 747,
         "dev": 587,
         "ouedraogo": 650,
-        "ktester": 701,
+        "ktester": 697,
         "testpilot": 696
       },
       "lib/kem.js": {
@@ -648,42 +648,42 @@
         "executable": 392,
         "dev": 317,
         "ouedraogo": 222,
-        "ktester": 327,
+        "ktester": 352,
         "testpilot": 283
       },
       "lib/pbkdf2.js": {
         "executable": 83,
         "dev": 72,
         "ouedraogo": 77,
-        "ktester": 52,
+        "ktester": 48,
         "testpilot": 62
       },
       "lib/pem.js": {
         "executable": 101,
         "dev": 95,
         "ouedraogo": 98,
-        "ktester": 90,
+        "ktester": 89,
         "testpilot": 83
       },
       "lib/pkcs1.js": {
         "executable": 115,
         "dev": 94,
         "ouedraogo": 112,
-        "ktester": 114,
+        "ktester": 104,
         "testpilot": 92
       },
       "lib/pkcs12.js": {
         "executable": 296,
         "dev": 225,
         "ouedraogo": 225,
-        "ktester": 218,
+        "ktester": 199,
         "testpilot": 201
       },
       "lib/pkcs7.js": {
         "executable": 370,
         "dev": 288,
         "ouedraogo": 287,
-        "ktester": 291,
+        "ktester": 302,
         "testpilot": 280
       },
       "lib/pkcs7asn1.js": {
@@ -704,7 +704,7 @@
         "executable": 106,
         "dev": 57,
         "ouedraogo": 72,
-        "ktester": 69,
+        "ktester": 73,
         "testpilot": 56
       },
       "lib/prime.worker.js": {
@@ -718,14 +718,14 @@
         "executable": 159,
         "dev": 93,
         "ouedraogo": 105,
-        "ktester": 119,
+        "ktester": 120,
         "testpilot": 111
       },
       "lib/pss.js": {
         "executable": 90,
         "dev": 81,
         "ouedraogo": 90,
-        "ktester": 87,
+        "ktester": 86,
         "testpilot": 78
       },
       "lib/random.js": {
@@ -739,14 +739,14 @@
         "executable": 115,
         "dev": 112,
         "ouedraogo": 115,
-        "ktester": 114,
+        "ktester": 115,
         "testpilot": 113
       },
       "lib/rsa.js": {
         "executable": 521,
         "dev": 408,
         "ouedraogo": 406,
-        "ktester": 443,
+        "ktester": 422,
         "testpilot": 356
       },
       "lib/sha1.js": {
@@ -788,7 +788,7 @@
         "executable": 1085,
         "dev": 810,
         "ouedraogo": 254,
-        "ktester": 372,
+        "ktester": 381,
         "testpilot": 348
       },
       "lib/tlssocket.js": {
@@ -802,14 +802,14 @@
         "executable": 923,
         "dev": 466,
         "ouedraogo": 624,
-        "ktester": 837,
+        "ktester": 826,
         "testpilot": 727
       },
       "lib/x509.js": {
         "executable": 1014,
         "dev": 839,
         "ouedraogo": 552,
-        "ktester": 824,
+        "ktester": 828,
         "testpilot": 750
       },
       "lib/xhr.js": {
@@ -833,7 +833,7 @@
       "carried": 0
     },
     "ktester": {
-      "executed": 280534,
+      "executed": 295482,
       "carried": 0
     },
     "testpilot": {
@@ -851,7 +851,7 @@
       "carried": 0
     },
     "ktester": {
-      "executed": 3791,
+      "executed": 3993,
       "carried": 0
     },
     "testpilot": {

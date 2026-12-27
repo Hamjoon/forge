@@ -1,205 +1,86 @@
+// cipher.createCipher.test.js
+// Mocha test suite for node-forge's cipher.createCipher implementation.
+// Only the node-forge package and Node's built‑in modules are used.
+
 const assert = require('assert');
-const node_forge = require('node-forge');
+const forge = require('node-forge');
 
-/**
- * Helper that returns a minimal, valid algorithm object for testing.
- * The object must include an `initialize` method because `BlockCipher`
- * expects it. The other methods are no‑ops because the tests never
- * actually encrypt/decrypt with this dummy algorithm.
- */
-function makeDummyAlg() {
-  return {
-    name: 'DUMMY',
-    mode: {
-      encrypt: function () {},
-      decrypt: function () {}
-    },
-    blockSize: 16,
-    encrypt: function () {},
-    decrypt: function () {},
-    // Required by forge.cipher.BlockCipher
-    initialize: function () {}
-  };
-}
+describe('forge.cipher.createCipher', function () {
+  // 128‑bit AES key expressed as hex (16 bytes)
+  const aesKeyHex = '00112233445566778899aabbccddeeff';
+  // Convert the hex representation to a binary string that forge expects.
+  const aesKey = forge.util.hexToBytes(aesKeyHex);
 
-/**
- * Helper to get the algorithm name from a cipher object.
- * For built‑in algorithms `cipher.algorithm` is the algorithm API object,
- * which contains a `name` property. For custom objects we compare the
- * reference directly.
- */
-function getAlgName(cipher) {
-  // If the algorithm is an object with a `name` property, return it.
-  if (cipher && typeof cipher.algorithm === 'object' && cipher.algorithm !== null) {
-    return cipher.algorithm.name;
-  }
-  // Otherwise return the raw value (e.g., a string).
-  return cipher.algorithm;
-}
-
-describe('cipher.createCipher', function () {
-  // common variables used by the tests
-  let key;
-  let iv;
-  let plaintext;
-
-  beforeEach(function () {
-    // 128‑bit key for AES (16 bytes) – raw binary string
-    key = '0123456789abcdef';
-    // 128‑bit IV for CBC mode (16 bytes) – raw binary string
-    iv = node_forge.util.createBuffer('1234567890abcdef').getBytes();
-    // simple plaintext
-    plaintext = 'Hello World!';
+  it('creates a BlockCipher instance for a known algorithm string (AES‑CBC)', function () {
+    const cipher = forge.cipher.createCipher('AES-CBC', aesKey);
+    // The returned object should be a BlockCipher configured for encryption.
+    assert(cipher instanceof forge.cipher.BlockCipher, 'Result is not a BlockCipher');
+    assert.strictEqual(cipher._decrypt, false, 'Cipher should be in encrypt mode');
+    // The mode name for AES‑CBC is "CBC".
+    assert.strictEqual(cipher.mode.name, 'CBC');
   });
 
-  afterEach(function () {
-    // Reset variables to avoid cross‑test contamination
-    key = null;
-    iv = null;
-    plaintext = null;
+  it('creates a BlockCipher instance when an algorithm object is supplied', function () {
+    // Obtain the algorithm factory for AES‑CBC and instantiate the API object.
+    const algFactory = forge.cipher.getAlgorithm('AES-CBC');
+    assert.strictEqual(typeof algFactory, 'function', 'Algorithm factory not found');
+    const algObj = algFactory(); // algorithm API object
+    const cipher = forge.cipher.createCipher(algObj, aesKey);
+    assert(cipher instanceof forge.cipher.BlockCipher, 'Result is not a BlockCipher');
+    assert.strictEqual(cipher._decrypt, false, 'Cipher should be in encrypt mode');
+    assert.strictEqual(cipher.mode.name, 'CBC');
   });
 
-  it('should create a cipher object for a known algorithm string', function () {
-    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
-    // The returned object should have the expected BlockCipher interface
-    assert.strictEqual(typeof cipher.start, 'function');
-    assert.strictEqual(typeof cipher.update, 'function');
-    assert.strictEqual(typeof cipher.finish, 'function');
-    assert.strictEqual(typeof cipher.output, 'object');
-
-    // Basic sanity checks on the created object
-    assert.strictEqual(cipher._decrypt, false);
-    // For built‑in algorithms the algorithm property is the API object,
-    // whose `name` should match the string we passed.
-    assert.strictEqual(getAlgName(cipher), 'AES-CBC');
-  });
-
-  it('should encrypt and decrypt correctly using start/update/finish', function () {
-    // ----- Encryption -----
-    const encryptCipher = node_forge.cipher.createCipher('AES-CBC', key);
-    encryptCipher.start({ iv: iv });
-    encryptCipher.update(node_forge.util.createBuffer(plaintext));
-    const encOk = encryptCipher.finish();
-    assert.strictEqual(encOk, true);
-    const encryptedBytes = encryptCipher.output.getBytes();
-
-    // ----- Decryption -----
-    const decryptCipher = node_forge.cipher.createDecipher('AES-CBC', key);
-    decryptCipher.start({ iv: iv });
-    decryptCipher.update(node_forge.util.createBuffer(encryptedBytes));
-    const decOk = decryptCipher.finish();
-    assert.strictEqual(decOk, true);
-    const decrypted = decryptCipher.output.getBytes();
-
-    // Verify that the decrypted output matches the original plaintext
-    assert.strictEqual(decrypted, plaintext);
-  });
-
-  it('should throw an error for an unsupported algorithm', function () {
+  it('throws an error for an unsupported algorithm string', function () {
     assert.throws(
-      () => {
-        node_forge.cipher.createCipher('UNSUPPORTED-ALG', key);
-      },
-      /Unsupported algorithm/
+      () => forge.cipher.createCipher('NON-EXISTENT-ALG', aesKey),
+      /Unsupported algorithm/,
+      'Did not throw the expected error for an unknown algorithm'
     );
   });
 
-  it('should return a cipher object with the correct algorithm when using a registered string (case‑sensitive)', function () {
-    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
-    assert.strictEqual(getAlgName(cipher), 'AES-CBC');
-    assert.strictEqual(cipher._decrypt, false);
-  });
-
-  it('should throw when algorithm argument is null', function () {
-    assert.throws(
-      () => node_forge.cipher.createCipher(null, key),
-      /Unsupported algorithm/
-    );
-  });
-
-  it('should accept a direct algorithm API object and use it unchanged', function () {
-    const dummyAlg = makeDummyAlg();
-    const cipher = node_forge.cipher.createCipher(dummyAlg, key);
-    // When we pass the API object directly, the cipher should keep that reference.
-    assert.strictEqual(cipher.algorithm, dummyAlg);
-    assert.strictEqual(cipher._decrypt, false);
-  });
-
-  it('should perform case‑insensitive lookup for algorithm names', function () {
-    // Register under the exact case used later
-    const dummyAlg = makeDummyAlg();
-    node_forge.cipher.registerAlgorithm('AES-ECB', function () { return dummyAlg; });
-
-    const cipher = node_forge.cipher.createCipher('aes-ecb', key); // different case
-    assert.strictEqual(cipher.algorithm, dummyAlg);
-    assert.strictEqual(cipher._decrypt, false);
-  });
-
-  it('should invoke a factory function exactly once and use its return value', function () {
-    let callCount = 0;
-    const dummyAlg = makeDummyAlg();
-    function factory() {
-      callCount++;
-      return dummyAlg;
-    }
-    node_forge.cipher.registerAlgorithm('factoryAlg', factory);
-
-    const cipher = node_forge.cipher.createCipher('factoryAlg', key);
-    assert.strictEqual(callCount, 1, 'factory should be called exactly once');
-    assert.strictEqual(cipher.algorithm, dummyAlg);
-    assert.strictEqual(cipher._decrypt, false);
-  });
-
-  it('should throw when algorithm argument is undefined', function () {
-    assert.throws(
-      () => node_forge.cipher.createCipher(undefined, key),
-      /Unsupported algorithm/
-    );
-  });
-
-  it('should throw when algorithm argument is a number', function () {
-    // The implementation throws a TypeError for non‑string/object algorithms.
-    assert.throws(
-      () => node_forge.cipher.createCipher(12345, key)
-    );
-  });
-
-  it('should throw an error when a registered name maps to a non‑function value', function () {
-    // Register a non‑function (plain object)
-    node_forge.cipher.registerAlgorithm('NONFUNC', { not: 'a function' });
-
-    assert.throws(
-      () => node_forge.cipher.createCipher('NONFUNC', key)
-    );
-  });
-
-  it('should propagate errors thrown by a factory function', function () {
-    node_forge.cipher.registerAlgorithm('THROWING-FACT', function () {
-      throw new Error('factory error');
+  it('registers and resolves a custom algorithm case‑insensitively', function () {
+    // Minimal dummy algorithm that satisfies forge's expectations.
+    const dummyFactory = () => ({
+      mode: { name: 'DUMMY', blockSize: 16 },
+      initialize: function () {}
     });
 
+    // Register under a mixed‑case name using the correct API.
+    forge.cipher.registerAlgorithm('MiXeDCaseAlg', dummyFactory);
+
+    // Lookup using a different case – should succeed.
+    const retrieved = forge.cipher.getAlgorithm('mixedcasealg');
+    assert.strictEqual(retrieved, dummyFactory, 'Case‑insensitive lookup failed');
+
+    // Create a cipher using the registered name.
+    const cipher = forge.cipher.createCipher('MiXeDCaseAlg', null);
+    assert(cipher instanceof forge.cipher.BlockCipher, 'Result is not a BlockCipher');
+    assert.strictEqual(cipher._decrypt, false, 'Cipher should be in encrypt mode');
+    // Verify that the algorithm attached to the cipher matches the dummy implementation.
+    assert.strictEqual(cipher.algorithm.mode.name, 'DUMMY', 'Algorithm object not attached correctly');
+  });
+
+  it('createDecipher mirrors createCipher with the decrypt flag set', function () {
+    const decipher = forge.cipher.createDecipher('AES-CBC', aesKey);
+    assert(decipher instanceof forge.cipher.BlockCipher, 'Result is not a BlockCipher');
+    assert.strictEqual(decipher._decrypt, true, 'Decipher should be in decrypt mode');
+    assert.strictEqual(decipher.mode.name, 'CBC');
+  });
+
+  it('throws for empty algorithm name when creating a decipher', function () {
     assert.throws(
-      () => node_forge.cipher.createCipher('THROWING-FACT', key),
-      /factory error/
+      () => forge.cipher.createDecipher('', aesKey),
+      /Unsupported algorithm/,
+      'Did not throw for empty algorithm name'
     );
   });
 
-  it('should treat a factory that returns null as unsupported algorithm', function () {
-    node_forge.cipher.registerAlgorithm('NULL-FACT', function () {
-      return null;
-    });
-
+  it('throws for undefined algorithm name when creating a decipher', function () {
     assert.throws(
-      () => node_forge.cipher.createCipher('NULL-FACT', key),
-      /Unsupported algorithm/
-    );
-  });
-
-  it('should throw an error when supplied API object lacks a required `mode` property', function () {
-    const badAlg = { name: 'badAlg', initialize: function () {} }; // missing mode
-    assert.throws(
-      () => node_forge.cipher.createCipher(badAlg, key),
-      /mode/
+      () => forge.cipher.createDecipher(undefined, aesKey),
+      /Unsupported algorithm/,
+      'Did not throw for undefined algorithm name'
     );
   });
 });

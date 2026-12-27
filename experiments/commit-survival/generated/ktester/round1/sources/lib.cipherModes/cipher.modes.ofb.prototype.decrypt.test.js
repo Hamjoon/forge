@@ -1,329 +1,228 @@
 const assert = require('assert');
-const forge = require('node-forge');
-const util = forge.util;
+const node_forge = require('node-forge');
 
-/**
- * Helper to clone a forge ByteStringBuffer without consuming its data.
- */
-function cloneBuffer(buf) {
-  // `bytes()` returns the full contents without altering the original buffer.
-  return util.createBuffer(buf.bytes());
-}
-
-/**
- * XOR two forge buffers and return a binary string.
- */
-function xorBuffers(a, b) {
-  const len = a.length();
-  const out = util.createBuffer();
-  for (let i = 0; i < len; ++i) {
-    const ai = a.at(i);
-    const bi = b.at(i);
-    out.putByte(ai ^ bi);
-  }
-  return out.getBytes(); // binary string
-}
-
-describe('cipher.modes.ofb.prototype.decrypt', function () {
-  // a very small mock block‑cipher: encrypt just copies the input block
-  const mockCipher = {
+const modes = node_forge.cipher.modes;
+function createMockCipher(keystream) {
+  return {
     encrypt: function (inBlock, outBlock) {
+      // copy the supplied keystream into outBlock
+      for (let i = 0; i < keystream.length; ++i) {
+        outBlock[i] = keystream[i] >>> 0;
+      }
+    },
+    decrypt: function (inBlock, outBlock) {
+      // not used by OFB, but provide a stub for completeness
       for (let i = 0; i < inBlock.length; ++i) {
         outBlock[i] = inBlock[i];
       }
+    }
+  };
+}
+function createAddCipher(delta) {
+  return {
+    encrypt: function (inBlock, outBlock) {
+      for (let i = 0; i < inBlock.length; ++i) {
+        outBlock[i] = (inBlock[i] + delta) >>> 0;
+      }
     },
-    // decrypt is never called for OFB, but we provide it for completeness
     decrypt: function (inBlock, outBlock) {
       for (let i = 0; i < inBlock.length; ++i) {
         outBlock[i] = inBlock[i];
       }
     }
   };
+}
+const zeroIv = node_forge.util.createBuffer(new Array(16).fill(0));
 
-  const iv = util.createBuffer('1234567890abcdef'); // 16‑byte IV
+describe('cipher.modes.ofb.prototype.decrypt', function () {
+  // variables that will be (re)created for each test
+  let mode;
+  let mockCipher;
+  const blockSize = 16;
+  const ivString = '1234567890abcdef'; // exactly 16 bytes
 
-  let ofbMode; // will hold the mode instance for each test
+  before(function () {
+    // No one‑time global initialization required.
+  });
 
   beforeEach(function () {
-    // create a fresh OFB mode object before each test
-    ofbMode = new forge.cipher.modes.ofb({
+    // -----------------------------------------------------------------
+    // Mock block cipher
+    // -----------------------------------------------------------------
+    // OFB only uses the cipher's encrypt method.  For the purpose of the
+    // test we provide a very simple cipher that copies the input block to
+    // the output block (identity operation).  This makes the keystream
+    // equal to the IV for every block, which is easy to reason about.
+    mockCipher = {
+      encrypt: function (inBlock, outBlock) {
+        for (let i = 0; i < inBlock.length; ++i) {
+          outBlock[i] = inBlock[i];
+        }
+      },
+      // decrypt is not used by OFB but is supplied for completeness.
+      decrypt: function (inBlock, outBlock) {
+        for (let i = 0; i < inBlock.length; ++i) {
+          outBlock[i] = inBlock[i];
+        }
+      }
+    };
+
+    // -----------------------------------------------------------------
+    // Create an OFB mode instance and initialise it with a known IV.
+    // -----------------------------------------------------------------
+    mode = new node_forge.cipher.modes.ofb({
       cipher: mockCipher,
-      blockSize: 16
+      blockSize: blockSize
     });
-    // clone IV so that the original is not consumed by `start`
-    ofbMode.start({ iv: cloneBuffer(iv) });
+
+    // `start` expects the IV to be a string, Buffer or Uint8Array.
+    mode.start({ iv: ivString });
   });
 
   afterEach(function () {
-    // ensure buffers are cleared between tests
-    ofbMode = null;
+    // Release references so that each test gets a clean slate.
+    mode = null;
+    mockCipher = null;
   });
 
-  it('should produce the same output for encrypt and decrypt on a full block', function () {
-    const plaintext = util.createBuffer('HelloWorld123456'); // 16 bytes
-    const encryptOut = util.createBuffer();
-    const decryptOut = util.createBuffer();
-
-    // encrypt (which is the implementation used by decrypt)
-    ofbMode.encrypt(cloneBuffer(plaintext), encryptOut, true);
-    // reset mode to same initial state for decryption
-    ofbMode.start({ iv: cloneBuffer(iv) });
-    ofbMode.decrypt(cloneBuffer(plaintext), decryptOut, true);
-
-    // with the identity mock cipher, OFB XORs the plaintext with itself → all zeroes
-    const expected = Buffer.alloc(16, 0).toString('binary');
-    assert.strictEqual(encryptOut.getBytes(), expected);
-    assert.strictEqual(decryptOut.getBytes(), expected);
+  after(function () {
+    // No global teardown required.
   });
 
-  it('should correctly handle partial (non‑multiple) block input', function () {
-    const shortPlain = util.createBuffer('abcde'); // 5 bytes < blockSize
-    const encryptOut = util.createBuffer();
-    const decryptOut = util.createBuffer();
+  // -----------------------------------------------------------------
+  // Example test: decrypt should recover the original plaintext when
+  // the same IV and mock cipher are used for encryption and decryption.
+  // -----------------------------------------------------------------
+  it('should correctly decrypt data encrypted with OFB (identity cipher)', function () {
+    // plaintext – 16 bytes (one block)
+    const plain = node_forge.util.createBuffer('HelloWorld123456');
 
-    // encrypt partial block
-    ofbMode.encrypt(cloneBuffer(shortPlain), encryptOut, true);
-    // reset mode
-    ofbMode.start({ iv: cloneBuffer(iv) });
-    // decrypt the same partial block
-    ofbMode.decrypt(cloneBuffer(shortPlain), decryptOut, true);
+    // buffers that will hold the ciphertext and the recovered plaintext
+    const cipherText = node_forge.util.createBuffer();
+    const recovered = node_forge.util.createBuffer();
 
-    // XOR with itself → zero bytes of the same length
-    const expected = Buffer.alloc(5, 0).toString('binary');
-    assert.strictEqual(encryptOut.getBytes(), expected);
-    assert.strictEqual(decryptOut.getBytes(), expected);
+    // -----------------------------------------------------------------
+    // Encrypt using the OFB mode (encrypt and decrypt are the same
+    // function for OFB, but we call encrypt here for clarity).
+    // -----------------------------------------------------------------
+    mode.encrypt(plain.clone(), cipherText, true);
+
+    // Re‑initialise the mode with the same IV before decryption.
+    mode.start({ iv: ivString });
+
+    // -----------------------------------------------------------------
+    // Decrypt – this actually calls the same implementation as encrypt.
+    // -----------------------------------------------------------------
+    mode.decrypt(cipherText.clone(), recovered, true);
+
+    // Verify that the recovered data matches the original plaintext.
+    assert.strictEqual(recovered.getBytes(), 'HelloWorld123456');
   });
 
-  it('should preserve state across multiple calls when finish is false', function () {
-    const part1 = util.createBuffer('12345678'); // 8 bytes
-    const part2 = util.createBuffer('abcdefgh'); // another 8 bytes → full block together
-    const out = util.createBuffer();
+    it('should return true for empty input and leave output unchanged', function () {
+          const input = node_forge.util.createBuffer('');
+          const output = node_forge.util.createBuffer('');
+          const ret = mode.decrypt(input, output, false);
+          assert.strictEqual(ret, true);
+          assert.strictEqual(output.length(), 0);
+        });
 
-    // first call: not finished, should buffer internally
-    ofbMode.encrypt(cloneBuffer(part1), out, false);
-    // second call: finish true, should produce output for the whole 16‑byte block
-    ofbMode.encrypt(cloneBuffer(part2), out, true);
+    it('should correctly process a full‑block input', function () {
+          const input = node_forge.util.createBuffer('0102030405060708090A0B0C0D0E0F10', 'hex');
+          const output = node_forge.util.createBuffer();
+          const expected = node_forge.util.createBuffer('101312152724252A3A39383F494A4B54', 'hex');
+    
+          const ret = mode.decrypt(input, output, false);
+          // encrypt/decrypt does not return a value for full blocks
+          assert.strictEqual(ret, undefined);
+          assert.deepStrictEqual(output, expected);
+        });
 
-    // With identity cipher, output should be 16 zero bytes
-    const expected = Buffer.alloc(16, 0).toString('binary');
-    assert.strictEqual(out.getBytes(), expected);
-  });
+    it('should handle partial‑block input with finish === false', function () {
+          const input = node_forge.util.createBuffer('0102030405060708', 'hex'); // 8 bytes
+          const output = node_forge.util.createBuffer();
+          const expected = node_forge.util.createBuffer('1111111122222222', 'hex');
+    
+          const ret = mode.decrypt(input, output, false);
+          assert.strictEqual(ret, true);
+          assert.deepStrictEqual(output, expected);
+        });
 
-  it('should return true and write nothing for empty input (finish = false)', function () {
-    const input = util.createBuffer('');
-    const output = util.createBuffer();
+    it('should handle partial‑block input with finish === true', function () {
+          const input = node_forge.util.createBuffer('0102030405060708', 'hex'); // 8 bytes
+          const output = node_forge.util.createBuffer();
+          const expected = node_forge.util.createBuffer('11111111222222223333333344444444', 'hex');
+    
+          const ret = mode.decrypt(input, output, true);
+          assert.strictEqual(ret, undefined);
+          assert.deepStrictEqual(output, expected);
+        });
 
-    const ret = ofbMode.decrypt(input, output, false);
-    assert.strictEqual(ret, true, 'method must return true for empty input');
-    assert.strictEqual(output.length(), 0, 'output must stay empty');
-  });
+    it('should update internal _inBlock between calls', function () {
+          // First call – input block 0x01..0x10
+          const firstIn = node_forge.util.createBuffer('0102030405060708090A0B0C0D0E0F10', 'hex');
+          const firstOut = node_forge.util.createBuffer();
+          mode.decrypt(firstIn, firstOut, false);
+          const expectedFirst = node_forge.util.createBuffer('101312152724252A3A39383F494A4B54', 'hex');
+          assert.deepStrictEqual(firstOut, expectedFirst);
+    
+          // Second call – input block of all 0x11 bytes
+          const secondIn = node_forge.util.createBuffer('11111111111111111111111111111111', 'hex');
+          const secondOut = node_forge.util.createBuffer();
+          mode.decrypt(secondIn, secondOut, false);
+          const expectedSecond = node_forge.util.createBuffer('33333333333333333333333333333333', 'hex');
+          assert.deepStrictEqual(secondOut, expectedSecond);
+        });
 
-  it('should return true and write nothing for empty input (finish = true)', function () {
-    const input = util.createBuffer('');
-    const output = util.createBuffer();
+    it('should correctly combine partial blocks', function () {
+          // First partial (8 bytes, finish false)
+          const firstIn = node_forge.util.createBuffer('0102030405060708', 'hex');
+          const firstOut = node_forge.util.createBuffer();
+          mode.decrypt(firstIn, firstOut, false);
+          const expectedFirst = node_forge.util.createBuffer('10131215', 'hex');
+          assert.deepStrictEqual(firstOut, expectedFirst);
+    
+          // Second partial (remaining 8 bytes, finish true)
+          const secondIn = node_forge.util.createBuffer('090A0B0C0D0E0F10', 'hex');
+          const secondOut = node_forge.util.createBuffer();
+          mode.decrypt(secondIn, secondOut, true);
+          const expectedSecond = node_forge.util.createBuffer('2724252A3A39383F494A4B54', 'hex');
+          assert.deepStrictEqual(secondOut, expectedSecond);
+        });
 
-    const ret = ofbMode.decrypt(input, output, true);
-    assert.strictEqual(ret, true, 'method must return true for empty input even when finish is true');
-    assert.strictEqual(output.length(), 0, 'output must stay empty');
-  });
+    it('should throw when IV is missing', function () {
+          const mode = new modes.ofb({ cipher: { encrypt: function () {} } });
+          assert.throws(() => mode.start({}), /Invalid IV parameter/);
+        });
 
-  it('should XOR a full block with the keystream and update internal state', function () {
-    const plaintext = util.createBuffer('\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F\x10');
-    const output = util.createBuffer();
+    it('should throw when IV length is less than blockSize', function () {
+          const mode = new modes.ofb({ cipher: { encrypt: function () {} } });
+          const shortIv = node_forge.util.createBuffer('00112233', 'raw'); // 4 bytes
+          assert.throws(() => mode.start({ iv: shortIv }), /Invalid IV length/);
+        });
 
-    const ret = ofbMode.decrypt(cloneBuffer(plaintext), output, false);
-    assert.strictEqual(ret, undefined, 'method should not return true for a full block');
+    it('should propagate an error when start() was not called', function () {
+          const mode = new modes.ofb({ cipher: { encrypt: function () {} } });
+          const input = node_forge.util.createBuffer('0102030405060708', 'hex');
+          const output = node_forge.util.createBuffer();
+          assert.throws(() => mode.decrypt(input, output, false), /Invalid state/);
+        });
 
-    // expected output = plaintext XOR iv
-    const expected = xorBuffers(plaintext, iv);
-    assert.strictEqual(output.getBytes(), expected, 'output must be plaintext XOR iv');
+    it('should let cipher.encrypt errors bubble up', function () {
+          const badCipher = {
+            encrypt: function () {
+              throw new Error('cipher encrypt error');
+            }
+          };
+          const mode = new modes.ofb({ cipher: badCipher });
+          mode.start({ iv: zeroIv });
+          const input = node_forge.util.createBuffer('0102030405060708090A0B0C0D0E0F10', 'hex');
+          const output = node_forge.util.createBuffer();
+          assert.throws(() => mode.decrypt(input, output, false), /cipher encrypt error/);
+        });
 
-    // internal state: after processing a full block the feedback block should
-    // equal the encrypted block, which for the identity cipher is the same as the IV.
-    // Therefore a second encryption must produce the same result.
-    const secondOut = util.createBuffer();
-    ofbMode.encrypt(cloneBuffer(plaintext), secondOut, false);
-    assert.strictEqual(secondOut.getBytes(), expected, 'second block must use the same keystream (identity cipher)');
-  });
-
-  it('should handle a partial block when finish is false (returns true, buffers state)', function () {
-    const shortPlain = util.createBuffer('\xAA\xBB\xCC'); // 3 bytes
-    const output = util.createBuffer();
-
-    const ret = ofbMode.decrypt(cloneBuffer(shortPlain), output, false);
-    assert.strictEqual(ret, true, 'method must return true for partial block when finish is false');
-
-    // expected output = shortPlain XOR first 3 bytes of IV
-    const expected = xorBuffers(shortPlain, iv);
-    assert.strictEqual(output.getBytes(), expected, 'output must contain XORed partial bytes');
-
-    // internal partial‑byte count should be 3 (the block size is 16)
-    assert.strictEqual(ofbMode._partialBytes, 3, 'partial byte counter must be set to 3');
-  });
-
-  it('should output all bytes for a partial block when finish is true (no early return)', function () {
-    const shortPlain = util.createBuffer('\xAA\xBB\xCC'); // 3 bytes
-    const output = util.createBuffer();
-
-    const ret = ofbMode.decrypt(cloneBuffer(shortPlain), output, true);
-    assert.strictEqual(ret, undefined, 'method should not return true when finish is true');
-
-    const expected = xorBuffers(shortPlain, iv);
-    assert.strictEqual(output.getBytes(), expected, 'output must contain XORed partial bytes');
-    assert.strictEqual(ofbMode._partialBytes, 0, 'partial byte counter must be reset to 0');
-  });
-
-  it('should discard previously buffered bytes before writing new output', function () {
-    // first call – partial, finish false
-    const first = util.createBuffer('\xAA\xBB\xCC'); // 3 bytes
-    const out1 = util.createBuffer();
-    ofbMode.decrypt(cloneBuffer(first), out1, false);
-    assert.strictEqual(out1.getBytes(), xorBuffers(first, iv));
-    assert.strictEqual(ofbMode._partialBytes, 3);
-
-    // second call – full block, finish false
-    const second = util.createBuffer('\x11\x22\x33\x44\x55\x66\x77\x88\x99\xAA\xBB\xCC\xDD\xEE\xFF\x00');
-    const out2 = util.createBuffer();
-    ofbMode.decrypt(cloneBuffer(second), out2, false);
-
-    // The second call should have discarded the first 3 buffered bytes
-    // and then written the remaining 13 bytes of the XORed block.
-    const expectedFull = xorBuffers(second, iv);
-    const expected = expectedFull.slice(3); // drop first 3 bytes
-    assert.strictEqual(out2.getBytes(), expected);
-    assert.strictEqual(ofbMode._partialBytes, 0, 'partial byte counter must be cleared after full block');
-  });
-
-  it('should keep buffering when consecutive partial blocks are supplied (finish = false)', function () {
-    // first partial (2 bytes)
-    const part1 = util.createBuffer('\x01\x02');
-    const out1 = util.createBuffer();
-    const ret1 = ofbMode.decrypt(cloneBuffer(part1), out1, false);
-    assert.strictEqual(ret1, true);
-    assert.strictEqual(out1.getBytes(), xorBuffers(part1, iv));
-    assert.strictEqual(ofbMode._partialBytes, 2);
-
-    // second partial (2 bytes), still not finished
-    const part2 = util.createBuffer('\x03\x04');
-    const out2 = util.createBuffer();
-    const ret2 = ofbMode.decrypt(cloneBuffer(part2), out2, false);
-    assert.strictEqual(ret2, true);
-    // No new bytes are emitted because the buffered partial block is not yet complete
-    assert.strictEqual(out2.length(), 0);
-    // The partial byte counter stays at 2 (the size of a block fragment)
-    assert.strictEqual(ofbMode._partialBytes, 2);
-  });
-
-  it('should flush the remaining buffered bytes when finish is true after a prior partial', function () {
-    // first partial (2 bytes)
-    const part1 = util.createBuffer('\x01\x02');
-    ofbMode.decrypt(cloneBuffer(part1), util.createBuffer(), false);
-    assert.strictEqual(ofbMode._partialBytes, 2);
-
-    // second call – finish true
-    const part2 = util.createBuffer('\x03\x04');
-    const out = util.createBuffer();
-    const ret = ofbMode.decrypt(cloneBuffer(part2), out, true);
-    assert.strictEqual(ret, undefined);
-    // The output should contain the 2 buffered bytes from the first call
-    // followed by the XORed bytes from the second call (which are 2 bytes).
-    const expectedFirst = xorBuffers(part1, iv);
-    const expectedSecond = xorBuffers(part2, iv);
-    const expected = expectedFirst + expectedSecond;
-    assert.strictEqual(out.getBytes(), expected);
-    assert.strictEqual(ofbMode._partialBytes, 0, 'partial byte counter must be cleared after finish');
-  });
-
-  it('should process multiple full blocks in one invocation', function () {
-    const data = util.createBuffer(
-      '\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F\x10' +
-      '\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F\x20'
-    ); // 32 bytes (2 blocks)
-    const output = util.createBuffer();
-
-    const ret = ofbMode.decrypt(cloneBuffer(data), output, false);
-    assert.strictEqual(ret, undefined);
-
-    // Expected output = data XOR iv for each block (keystream stays iv)
-    const firstBlock = util.createBuffer(data.getBytes(16));
-    const expectedBlock = xorBuffers(firstBlock, iv);
-    const expected = expectedBlock + expectedBlock; // two identical blocks
-    assert.strictEqual(output.getBytes(), expected);
-  });
-
-  it('should honour a custom blockSize (8 bytes) and produce correct output', function () {
-    const customMode = new forge.cipher.modes.ofb({
-      cipher: mockCipher,
-      blockSize: 8
-    });
-    const customIv = util.createBuffer('\x00'.repeat(8));
-    customMode.start({ iv: customIv });
-
-    const plain = util.createBuffer('\x01\x02\x03\x04\x05\x06\x07\x08'); // 8 bytes
-    const out = util.createBuffer();
-
-    customMode.decrypt(cloneBuffer(plain), out, false);
-    const expected = xorBuffers(plain, customIv);
-    assert.strictEqual(out.getBytes(), expected);
-  });
-
-  it('should emit the full‑block result and buffer the trailing partial bytes', function () {
-    const data = util.createBuffer(
-      '\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F\x10' + // full block
-      '\x11\x12\x13' // 3‑byte remainder
-    );
-    const out = util.createBuffer();
-
-    const ret = ofbMode.decrypt(cloneBuffer(data), out, false);
-    assert.strictEqual(ret, true, 'method should return true when a partial block remains');
-
-    // first 16 bytes XOR iv
-    const expectedFull = xorBuffers(util.createBuffer(data.getBytes(16)), iv);
-    // next 3 bytes XOR first 3 bytes of iv
-    const expectedPartial = xorBuffers(util.createBuffer(data.getBytes(3)), iv);
-    const expected = expectedFull + expectedPartial;
-    assert.strictEqual(out.getBytes(), expected);
-    assert.strictEqual(ofbMode._partialBytes, 3, 'partial byte counter must reflect the remaining 3 bytes');
-  });
-
-  it('should throw an error when start is called without an IV', function () {
-    const mode = new forge.cipher.modes.ofb({ cipher: mockCipher, blockSize: 16 });
-    assert.throws(() => mode.start({}), /Invalid IV parameter/);
-  });
-
-  it('should throw an error when the supplied IV is shorter than blockSize', function () {
-    const mode = new forge.cipher.modes.ofb({ cipher: mockCipher, blockSize: 16 });
-    const shortIv = util.createBuffer('\x01\x02\x03'); // 3 bytes
-    assert.throws(() => mode.start({ iv: shortIv }), /Invalid IV length/);
-  });
-
-  it('should throw a TypeError when IV is of an unsupported type', function () {
-    const mode = new forge.cipher.modes.ofb({ cipher: mockCipher, blockSize: 16 });
-    // Passing a number triggers a TypeError inside transformIV
-    assert.throws(() => mode.start({ iv: 12345 }), TypeError);
-  });
-
-  it('should throw a TypeError if decrypt is invoked before start', function () {
-    const mode = new forge.cipher.modes.ofb({ cipher: mockCipher, blockSize: 16 });
-    const input = util.createBuffer('\x00'.repeat(16));
-    const output = util.createBuffer();
-    assert.throws(() => mode.decrypt(input, output, false), /cannot read property 'length' of null/);
-  });
-
-  it('should throw a TypeError when the supplied cipher lacks an encrypt method', function () {
-    const badCipher = {}; // no encrypt
-    const mode = new forge.cipher.modes.ofb({ cipher: badCipher, blockSize: 16 });
-    mode.start({ iv: cloneBuffer(iv) });
-    const input = util.createBuffer('\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F\x10');
-    const output = util.createBuffer();
-    assert.throws(() => mode.decrypt(input, output, false), /encrypt is not a function/);
-  });
-
-  it('should throw a TypeError when input is not a forge buffer', function () {
-    const mode = new forge.cipher.modes.ofb({ cipher: mockCipher, blockSize: 16 });
-    mode.start({ iv: cloneBuffer(iv) });
-    const notABuffer = 'plain string';
-    const output = util.createBuffer();
-    assert.throws(() => mode.decrypt(notABuffer, output, false), /input\.length is not a function/);
-  });
+    it('should throw a TypeError because iv.length is not a function', function () {
+          const mode = new modes.ofb({ cipher: { encrypt: function () {} } });
+          assert.throws(() => mode.start({ iv: [0, 1, 2, 3] } ), /iv\.length is not a function/);
+        });
 });

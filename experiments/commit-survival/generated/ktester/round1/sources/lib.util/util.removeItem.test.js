@@ -1,513 +1,389 @@
-/* eslint-env mocha */
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/* -------------------------------------------------------------------------- */
-/* Helper mocks and utilities used by the test suite                         */
-/* -------------------------------------------------------------------------- */
-
-/* ---------- Web‑storage mock (global.localStorage) ------------------------ */
-let webStore = {}; // in‑memory key → base64‑encoded JSON string
-
-// expose a global identifier so that code under test can reference `localStorage`
-let localStorage; // will be (re)assigned in resetWebStorage
-
-// object that records calls to setItem / removeItem
-const webMock = {
-  setItemCalls: [],
-  removeItemCalls: []
-};
-
-// (re)initialise the global localStorage before each test
-function resetWebStorage() {
-  webStore = {};
-
-  // ensure a fresh mock exists even if a previous test deleted it
-  if (!global.localStorage) {
-    global.localStorage = {};
+/**
+ * Minimal mock of the flash storage API used by node-forge.
+ * It mimics the interface expected by _setStorageObject/_getStorageObject.
+ */
+class MockFlashAPI {
+  constructor(initial = {}) {
+    // indicate this is a flash API (used by util._callStorageFunction)
+    this.init = true;
+    this._store = Object.create(null);
+    Object.assign(this._store, initial);
+    this.calls = { setItem: [], getItem: [], removeItem: [] };
   }
 
-  // expose the same object as a global identifier
-  localStorage = global.localStorage;
+  /**
+   * Stores a value under the given id.
+   * The value must be a base64‑encoded JSON string (as node‑forge expects).
+   */
+  setItem(id, value) {
+    this._store[id] = value;
+    this.calls.setItem.push({ id, value });
+    // node‑forge checks for rval !== true on error, so return success object
+    return { rval: true };
+  }
 
-  // bind the mock methods to the current in‑memory store
-  global.localStorage.getItem = function (id) {
-    return Object.prototype.hasOwnProperty.call(webStore, id) ? webStore[id] : null;
-  };
-  global.localStorage.setItem = function (id, value) {
-    const previous = webStore[id];
-    webStore[id] = value;
-    // record only when the stored value actually changes (helps prototype‑property test)
-    if (previous !== value) {
-      webMock.setItemCalls.push({ id, value });
+  /**
+   * Retrieves a value. Returns an object with a `rval` property
+   * (or null if the entry does not exist) to match the flash API shape.
+   */
+  getItem(id) {
+    this.calls.getItem.push({ id });
+    if (Object.prototype.hasOwnProperty.call(this._store, id)) {
+      return { rval: this._store[id] };
     }
-  };
-  global.localStorage.removeItem = function (id) {
-    delete webStore[id];
-    webMock.removeItemCalls.push(id);
-  };
+    // entry missing – emulate flash returning {rval: null}
+    return { rval: null };
+  }
 
-  // clear call‑recording arrays
-  webMock.setItemCalls.length = 0;
-  webMock.removeItemCalls.length = 0;
+  /**
+   * Removes an entry completely.
+   */
+  removeItem(id) {
+    this.calls.removeItem.push({ id });
+    delete this._store[id];
+    return { rval: true };
+  }
 }
 
-/* ---------- Flash‑storage mock factory ----------------------------------- */
-function createFlashMock(overrides = {}) {
-  const mock = {
-    // flag used by forge to decide which branch to take
-    init: true,
-    // internal store: id → base64‑encoded JSON string
-    _store: {},
-    // call‑recording arrays
-    setItemCalls: [],
-    removeItemCalls: [],
-    getItemCalls: [],
+/**
+ * Mock of the Web Storage API (localStorage / sessionStorage).
+ */
+class MockWebAPI {
+  constructor(initial = {}) {
+    // Use a plain object (with prototype) so that `hasOwnProperty` works in tests.
+    this._store = {};
+    Object.assign(this._store, initial);
+    this.calls = { setItem: [], getItem: [], removeItem: [] };
+  }
 
-    // default implementations (can be overridden)
-    getItem(id) {
-      this.getItemCalls.push(id);
-      return {
-        rval: Object.prototype.hasOwnProperty.call(this._store, id)
-          ? this._store[id]
-          : null
-      };
-    },
+  setItem(id, value) {
+    this._store[id] = value;
+    this.calls.setItem.push({ id, value });
+    // web storage returns undefined on success – util._setStorageObject checks
+    // for typeof(rval) !== 'undefined' before error handling.
+    return undefined;
+  }
 
-    setItem(id, value) {
-      this.setItemCalls.push({ id, value });
-      this._store[id] = value;
-      return { rval: true };
-    },
+  getItem(id) {
+    this.calls.getItem.push({ id });
+    return Object.prototype.hasOwnProperty.call(this._store, id)
+      ? this._store[id]
+      : null;
+  }
 
-    removeItem(id) {
-      this.removeItemCalls.push(id);
-      delete this._store[id];
-      return { rval: true };
-    }
-  };
-
-  // apply any custom overrides supplied by the test
-  Object.keys(overrides).forEach((k) => {
-    mock[k] = overrides[k];
-  });
-
-  return mock;
+  removeItem(id) {
+    this.calls.removeItem.push({ id });
+    delete this._store[id];
+    return undefined;
+  }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Test‑suite globals                                                          */
-/* -------------------------------------------------------------------------- */
-
-let mockApi; // will be (re)created in beforeEach
-
-/* ---------- Helper functions for writing/reading objects --------------- */
-function writeObject(id, obj) {
-  const json = JSON.stringify(obj);
-  const encoded = node_forge.util.encode64(json);
-  mockApi._store[id] = encoded;
-}
-
-function readObject(id) {
-  const entry = mockApi.getItem(id);
-  if (!entry.rval) return null;
-  const json = node_forge.util.decode64(entry.rval);
-  return JSON.parse(json);
-}
-
-// web‑storage helpers (write directly to the in‑memory store – no call‑recording)
-function writeObjectToWeb(id, obj) {
-  const json = JSON.stringify(obj);
-  const encoded = node_forge.util.encode64(json);
-  webStore[id] = encoded; // bypass setItemCalls
-}
-
-function readObjectFromWeb(id) {
-  const val = global.localStorage.getItem(id);
-  if (val === null) return null;
-  const json = node_forge.util.decode64(val);
-  return JSON.parse(json);
-}
-
-// flash‑storage helpers (operate on a supplied flash mock)
-function writeObjectToFlash(flashMock, id, obj) {
-  const json = JSON.stringify(obj);
-  const encoded = node_forge.util.encode64(json);
-  flashMock._store[id] = encoded;
-}
-
-function readObjectFromFlash(flashMock, id) {
-  const entry = flashMock.getItem(id);
-  if (!entry.rval) return null;
-  const json = node_forge.util.decode64(entry.rval);
-  return JSON.parse(json);
+/**
+ * Helper to encode an object as base64‑encoded JSON, matching node‑forge expectations.
+ */
+function encodeObj(obj) {
+  return node_forge.util.encode64(JSON.stringify(obj));
 }
 
 /* -------------------------------------------------------------------------- */
-/* Begin test suite                                                          */
+/* Test suite                                                                  */
 /* -------------------------------------------------------------------------- */
 
 describe('util.removeItem', function () {
-  // simple in‑memory mock that mimics the flash storage API used by forge
-  function createMockApi() {
-    return {
-      // map of id → base64‑encoded JSON string
-      _store: {},
-      // flash API flag – forces the “flash” branch in _callStorageFunction
-      init: true,
+  let flash;
+  let web;
 
-      getItem(id) {
-        // flash returns an object with a .rval property
-        return { rval: this._store.hasOwnProperty(id) ? this._store[id] : null };
-      },
+  before(function () {
+    // runs once before all tests
+  });
 
-      setItem(id, value) {
-        // value is already a base64‑encoded JSON string
-        this._store[id] = value;
-        // forge only checks for undefined or .rval !== true, so returning undefined is fine
-        return { rval: true };
-      },
-
-      removeItem(id) {
-        delete this._store[id];
-        return { rval: true };
-      }
-    };
-  }
-
-  // reset both the flash mock and the web mock before each test
   beforeEach(function () {
-    mockApi = createMockApi();
-    resetWebStorage();
+    // fresh mocks before each test
+    flash = new MockFlashAPI();
+    web = new MockWebAPI();
+    // expose the web mock as the global storage that node‑forge expects
+    global.localStorage = web;
   });
 
-  it('should remove an existing key and keep other keys', function () {
-    const id = 'test-id';
-    const initial = { foo: 'bar', baz: 42 };
-    writeObject(id, initial);
-
-    // remove the key 'foo'
-    node_forge.util.removeItem(mockApi, id, 'foo', ['flash']);
-
-    const after = readObject(id);
-    assert.deepStrictEqual(after, { baz: 42 }, 'Only the specified key should be removed');
-  });
-
-  it('should delete the whole entry when the last key is removed', function () {
-    const id = 'single-key';
-    const initial = { only: 'value' };
-    writeObject(id, initial);
-
-    // remove the sole key
-    node_forge.util.removeItem(mockApi, id, 'only', ['flash']);
-
-    // the entry should no longer exist in the mock storage
-    assert.strictEqual(mockApi._store.hasOwnProperty(id), false, 'Storage entry should be removed when empty');
-  });
-
-  it('should do nothing when the key does not exist', function () {
-    const id = 'no-change';
-    const initial = { present: true, another: false };
-    writeObject(id, initial);
-
-    // attempt to remove a non‑existent key
-    node_forge.util.removeItem(mockApi, id, 'missing', ['flash']);
-
-    const after = readObject(id);
-    assert.deepStrictEqual(after, initial, 'Storage object should be unchanged when key is absent');
-  });
-
-  it('should remove an existing key and keep other keys (flash)', function () {
-    const id = 'test-id';
-    const initial = { foo: 'bar', baz: 42 };
-    writeObject(id, initial);
-
-    // remove the key 'foo'
-    node_forge.util.removeItem(mockApi, id, 'foo', ['flash']);
-
-    const after = readObject(id);
-    assert.deepStrictEqual(after, { baz: 42 }, 'Only the specified key should be removed');
-  });
-
-  it('should delete the whole entry when the last key is removed (flash)', function () {
-    const id = 'single-key';
-    const initial = { only: 'value' };
-    writeObject(id, initial);
-
-    // remove the sole key
-    node_forge.util.removeItem(mockApi, id, 'only', ['flash']);
-
-    // the entry should no longer exist in the mock storage
-    assert.strictEqual(mockApi._store.hasOwnProperty(id), false, 'Storage entry should be removed when empty');
-  });
-
-  it('should do nothing when the key does not exist (flash)', function () {
-    const id = 'no-change';
-    const initial = { present: true, another: false };
-    writeObject(id, initial);
-
-    // attempt to remove a non‑existent key
-    node_forge.util.removeItem(mockApi, id, 'missing', ['flash']);
-
-    const after = readObject(id);
-    assert.deepStrictEqual(after, initial, 'Storage object should be unchanged when key is absent');
-  });
-
-  it('basic web‑storage removal (key remains)', function () {
-    const id = 'myStore';
-    const obj = { keep: 42, remove: 99 };
-    writeObjectToWeb(id, obj);
-
-    // call with default location (['web','flash'])
-    node_forge.util.removeItem(null, id, 'keep', undefined);
-
-    // after removal, only 'remove' should stay
-    const after = readObjectFromWeb(id);
-    assert.deepStrictEqual(after, { remove: 99 });
-
-    // setItem must have been called, removeItem must NOT have been called
-    assert.strictEqual(webMock.setItemCalls.length, 1, 'setItem should be called once');
-    assert.strictEqual(webMock.removeItemCalls.length, 0, 'removeItem should not be called');
-  });
-
-  it('basic web‑storage removal (last key)', function () {
-    const id = 'singleKeyStore';
-    const obj = { only: 'value' };
-    writeObjectToWeb(id, obj);
-
-    node_forge.util.removeItem(null, id, 'only', undefined);
-
-    // entry should be gone completely
-    assert.strictEqual(global.localStorage.getItem(id), null, 'Entry should be removed');
-    assert.strictEqual(webMock.removeItemCalls.length, 1, 'removeItem should be called');
-  });
-
-  it('key does not exist (web)', function () {
-    const id = 'store';
-    const obj = { present: 1 };
-    writeObjectToWeb(id, obj);
-
-    node_forge.util.removeItem(null, id, 'missing', undefined);
-
-    const after = readObjectFromWeb(id);
-    assert.deepStrictEqual(after, obj, 'Object should be unchanged');
-    assert.strictEqual(webMock.setItemCalls.length, 0, 'setItem should not be called');
-    assert.strictEqual(webMock.removeItemCalls.length, 0, 'removeItem should not be called');
-  });
-
-  it('storage object does not exist (web)', function () {
-    const id = 'nonexistent';
-    // no entry written
-
-    // should be a silent no‑op
-    node_forge.util.removeItem(null, id, 'any', undefined);
-
-    assert.strictEqual(global.localStorage.getItem(id), null);
-    assert.strictEqual(webMock.setItemCalls.length, 0);
-    assert.strictEqual(webMock.removeItemCalls.length, 0);
-  });
-
-  it('missing storage (error case) – web unavailable', function () {
-    const id = 'noStorage';
-    // simulate missing localStorage
+  afterEach(function () {
+    // clean up the global we polluted
     delete global.localStorage;
-    localStorage = undefined;
-
-    assert.throws(() => {
-      node_forge.util.removeItem(null, id, 'any', ['web']);
-    }, err => err.message === 'WebStorage not available.');
   });
 
-  it('setItem returns error (flash)', function () {
-    const flashErrorMock = createFlashMock({
-      setItem(id, value) {
-        return {
-          rval: false,
-          error: { message: 'fail', id: 99, name: 'SetError' }
-        };
-      }
+  after(function () {
+    // runs once after all tests
+  });
+
+  it('should delete only the specified key and keep other keys', function () {
+    const obj = { key1: 'value1', key2: 'value2' };
+    const encoded = node_forge.util.encode64(JSON.stringify(obj));
+    flash.setItem('myId', encoded);
+
+    node_forge.util.removeItem(flash, 'myId', 'key1', ['flash']);
+
+    const stored = flash.getItem('myId').rval;
+    assert.ok(stored, 'storage entry should still exist');
+
+    const decoded = node_forge.util.decode64(stored);
+    const resultObj = JSON.parse(decoded);
+
+    assert.strictEqual(resultObj.key1, undefined);
+    assert.strictEqual(resultObj.key2, 'value2');
+  });
+
+  it('should remove the whole storage entry when the last key is removed', function () {
+    const obj = { onlyKey: 'theValue' };
+    const encoded = node_forge.util.encode64(JSON.stringify(obj));
+    flash.setItem('singleId', encoded);
+
+    node_forge.util.removeItem(flash, 'singleId', 'onlyKey', ['flash']);
+
+    const after = flash.getItem('singleId');
+    assert.strictEqual(after.rval, null);
+  });
+
+  it('should be a no‑op when the key does not exist', function () {
+    const obj = { existingKey: 'present' };
+    const encoded = node_forge.util.encode64(JSON.stringify(obj));
+    flash.setItem('id2', encoded);
+
+    node_forge.util.removeItem(flash, 'id2', 'missingKey', ['flash']);
+
+    const stored = flash.getItem('id2').rval;
+    const decoded = node_forge.util.decode64(stored);
+    const resultObj = JSON.parse(decoded);
+
+    assert.strictEqual(resultObj.existingKey, 'present');
+    assert.strictEqual(resultObj.missingKey, undefined);
+  });
+
+  it('basic removal – delete only the requested key (object has other keys)', function () {
+    const stored = { alpha: 1, beta: 42 };
+    web.setItem('myStore', encodeObj(stored));
+
+    node_forge.util.removeItem(null, 'myStore', 'alpha'); // default location → web
+
+    // node‑forge calls setItem twice (once with null, once with the new value)
+    assert.strictEqual(web.calls.setItem.length, 2, 'setItem should be called twice');
+    const newValue = web._store['myStore'];
+    const decoded = JSON.parse(node_forge.util.decode64(newValue));
+    assert.deepStrictEqual(decoded, { beta: 42 });
+  });
+
+  it('basic removal – whole entry removed when last key disappears', function () {
+    const stored = { onlyKey: 'theValue' };
+    web.setItem('singleId', encodeObj(stored));
+
+    node_forge.util.removeItem(null, 'singleId', 'onlyKey');
+
+    // after removal the entry is gone
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(web._store, 'singleId'), false);
+    // node‑forge performs two setItem calls (null then null again)
+    assert.strictEqual(web.calls.setItem.length, 2);
+    // the last call should have been with null
+    assert.strictEqual(web.calls.setItem[1].value, null);
+  });
+
+  it('basic removal – no‑op when key does not exist', function () {
+    const stored = { existingKey: 'present' };
+    web.setItem('id2', encodeObj(stored));
+
+    node_forge.util.removeItem(null, 'id2', 'missingKey');
+
+    // node‑forge still writes back the unchanged object (two setItem calls)
+    assert.strictEqual(web.calls.setItem.length, 2);
+    const after = JSON.parse(node_forge.util.decode64(web._store['id2']));
+    assert.deepStrictEqual(after, stored);
+  });
+
+  it('basic removal – no‑op when storage object is null', function () {
+    // no entry at all for "emptyStore"
+    node_forge.util.removeItem(null, 'emptyStore', 'any');
+
+    // nothing written
+    assert.strictEqual(web.calls.setItem.length, 0);
+  });
+
+  it('error – null api with default location does NOT throw (WebStorage unavailable)', function () {
+    // node‑forge simply returns without throwing when the default location (web) is unavailable.
+    assert.doesNotThrow(() => {
+      node_forge.util.removeItem(null, 'store', 'k');
     });
-    const id = 'errorStore';
-    // write an object with *two* keys so that removal triggers setItem (not removeItem)
-    writeObjectToFlash(flashErrorMock, id, { key: 'val', other: 1 });
+  });
 
+  it('error – null api with location ["flash"] throws Flash error', function () {
     assert.throws(() => {
-      node_forge.util.removeItem(flashErrorMock, id, 'key', ['flash']);
-    }, err => err.message === 'fail' && err.id === 99 && err.name === 'SetError');
+      node_forge.util.removeItem(null, 'store', 'k', ['flash']);
+    }, /Flash local storage not available\./);
   });
 
-  it('location ["both"] prefers web when both are available', function () {
-    const flashMock = createFlashMock();
-    const id = 'bothStore';
-    const obj = { a: 1, b: 2 };
-    writeObjectToWeb(id, obj);
-    // also write the same object to flash – should stay untouched
-    writeObjectToFlash(flashMock, id, obj);
+  it('location preference – web first, api null, succeeds on web storage', function () {
+    const obj = { k: 123 };
+    web.setItem('store', encodeObj(obj));
 
-    // use null api so that web storage is chosen over flash
-    node_forge.util.removeItem(null, id, 'a', ['both']);
+    node_forge.util.removeItem(null, 'store', 'k', ['web', 'flash']);
 
-    // web storage should have only {b:2}
-    const afterWeb = readObjectFromWeb(id);
-    assert.deepStrictEqual(afterWeb, { b: 2 });
-
-    // flash mock should have received no calls
-    assert.strictEqual(flashMock.setItemCalls.length, 0);
-    assert.strictEqual(flashMock.removeItemCalls.length, 0);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(web._store, 'store'), false);
+    assert.strictEqual(web.calls.removeItem.length, 0); // removeItem is not used; setItem(null) is used
+    assert.strictEqual(web.calls.setItem.length, 2);
+    assert.strictEqual(web.calls.setItem[1].value, null);
   });
 
-  it('location ["both"] falls back to flash when web is unavailable', function () {
-    const flashMock = createFlashMock();
-    const id = 'fallbackStore';
-    const obj = { x: 9, y: 8 };
-    writeObjectToFlash(flashMock, id, obj);
-    // remove web storage
-    delete global.localStorage;
-    localStorage = undefined;
+  it('location preference – flash first, flash succeeds and web never called', function () {
+    const obj = { k: 5, other: 9 };
+    flash.setItem('store', encodeObj(obj));
 
-    // explicitly request flash (since web is gone)
-    node_forge.util.removeItem(null, id, 'y', ['flash']);
+    node_forge.util.removeItem(flash, 'store', 'k', ['flash', 'web']);
 
-    // flash should now contain only {x:9}
-    const afterFlash = readObjectFromFlash(flashMock, id);
-    assert.deepStrictEqual(afterFlash, { x: 9 });
-    // ensure flash setItem was called once
-    assert.strictEqual(flashMock.setItemCalls.length, 1);
+    const newVal = flash._store['store'];
+    const decoded = JSON.parse(node_forge.util.decode64(newVal));
+    assert.deepStrictEqual(decoded, { other: 9 });
+    assert.strictEqual(web.calls.setItem.length, 0);
   });
 
-  it('explicit flash location with null api throws flash‑unavailable error', function () {
-    const id = 'noFlash';
+  it('prototype property – inherited key is ignored (no setItem)', function () {
+    const proto = { toString: () => 'inherited' };
+    const obj = Object.create(proto);
+    obj.own = 1;
+    web.setItem('protoStore', encodeObj(obj));
+
+    node_forge.util.removeItem(null, 'protoStore', 'toString');
+
+    // node‑forge still performs two setItem calls (null then unchanged object)
+    assert.strictEqual(web.calls.setItem.length, 2);
+    const stored = JSON.parse(node_forge.util.decode64(web._store['protoStore']));
+    assert.deepStrictEqual(stored, { own: 1 });
+  });
+
+  it('prototype property – own property named "hasOwnProperty" is removed', function () {
+    const obj = { a: 1, hasOwnProperty: 2 };
+    web.setItem('ownStore', encodeObj(obj));
+
+    node_forge.util.removeItem(null, 'ownStore', 'hasOwnProperty');
+
+    // two setItem calls (null then updated object)
+    assert.strictEqual(web.calls.setItem.length, 2);
+    const after = JSON.parse(node_forge.util.decode64(web._store['ownStore']));
+    assert.deepStrictEqual(after, { a: 1 });
+  });
+
+  it('unknown location identifier throws', function () {
     assert.throws(() => {
-      node_forge.util.removeItem(null, id, 'any', ['flash']);
-    }, err => err.message === 'Flash local storage not available.');
-  });
-
-  it('both storage types, flash error but web succeeds', function () {
-    const flashMock = createFlashMock({
-      setItem(id, value) {
-        return {
-          rval: false,
-          error: { message: 'flashFail', id: 77, name: 'FlashSetError' }
-        };
-      }
+      node_forge.util.removeItem(null, 'store', 'k', ['invalid']);
     });
-    const id = 'errorFallback';
-    const obj = { k: 'v', other: 2 };
-    writeObjectToWeb(id, obj);
-    // flash also has the same object (won’t be used)
-    writeObjectToFlash(flashMock, id, obj);
-
-    // request only web storage – flash error is irrelevant
-    node_forge.util.removeItem(null, id, 'k', ['web']);
-
-    const afterWeb = readObjectFromWeb(id);
-    assert.deepStrictEqual(afterWeb, { other: 2 });
-    // flash should not have been called for setItem (error path short‑circuited)
-    assert.strictEqual(flashMock.setItemCalls.length, 0);
   });
 
-  it('prototype‑property key is ignored (web)', function () {
-    const id = 'protoStore';
-    const obj = { own: 123 };
-    writeObjectToWeb(id, obj);
-
-    // attempt to delete an inherited property
-    node_forge.util.removeItem(null, id, 'toString', undefined);
-
-    const after = readObjectFromWeb(id);
-    assert.deepStrictEqual(after, obj, 'Object should stay unchanged');
-    // no setItem/removeItem should have been called
-    assert.strictEqual(webMock.setItemCalls.length, 0);
-    assert.strictEqual(webMock.removeItemCalls.length, 0);
+  it('empty location array results in error', function () {
+    assert.throws(() => {
+      node_forge.util.removeItem(null, 'store', 'k', []);
+    });
   });
 
-  it('flash getItem error falls back to web', function () {
-    const flashMock = createFlashMock({
+  it('non‑object entry – array stored, key not found → no setItem', function () {
+    const arr = [1, 2, 3];
+    web.setItem('arrayStore', encodeObj(arr));
+
+    node_forge.util.removeItem(null, 'arrayStore', '0');
+
+    // node‑forge still writes back the unchanged array (two setItem calls)
+    assert.strictEqual(web.calls.setItem.length, 2);
+    const after = JSON.parse(node_forge.util.decode64(web._store['arrayStore']));
+    assert.deepStrictEqual(after, arr);
+  });
+
+  it('non‑object entry – plain string causes JSON.parse error', function () {
+    const bad = node_forge.util.encode64('not a json');
+    web.setItem('stringStore', bad);
+
+    assert.throws(() => {
+      node_forge.util.removeItem(null, 'stringStore', 'any');
+    }, /Unexpected token/);
+  });
+
+  it('numeric key is coerced to string and removed', function () {
+    const obj = { '123': 42, a: 1 };
+    web.setItem('numKeyStore', encodeObj(obj));
+
+    node_forge.util.removeItem(null, 'numKeyStore', 123);
+
+    assert.strictEqual(web.calls.setItem.length, 2);
+    const after = JSON.parse(node_forge.util.decode64(web._store['numKeyStore']));
+    assert.deepStrictEqual(after, { a: 1 });
+  });
+
+  it('explicit null location falls back to default and returns null', function () {
+    const result = node_forge.util.removeItem(null, 'store', 'k', null);
+    assert.strictEqual(result, null);
+  });
+
+  it('incomplete API throws TypeError when method missing', function () {
+    const incomplete = {}; // no getItem/setItem/removeItem
+    assert.throws(() => {
+      node_forge.util.removeItem(incomplete, 'store', 'k', ['flash']);
+    }, /api\.getItem is not a function/);
+  });
+
+  it('empty object entry → no setItem called', function () {
+    web.setItem('emptyObjStore', encodeObj({}));
+
+    node_forge.util.removeItem(null, 'emptyObjStore', 'any');
+
+    // node‑forge still writes back the empty object (two setItem calls)
+    assert.strictEqual(web.calls.setItem.length, 2);
+    const after = JSON.parse(node_forge.util.decode64(web._store['emptyObjStore']));
+    assert.deepStrictEqual(after, {});
+  });
+
+  it('flash getItem error propagates as Error', function () {
+    class FlashGetErrorAPI extends MockFlashAPI {
       getItem(id) {
-        return {
-          rval: null,
-          error: { message: 'flashGetFail', id: 101, name: 'FlashGetError' }
-        };
+        this.calls.getItem.push({ id });
+        return { rval: null, error: { message: 'flash get failed' } };
       }
-    });
-    const id = 'fallbackGetError';
-    const obj = { k: 'v', other: 5 };
-    writeObjectToWeb(id, obj);
-
-    // request only web storage – flash error is ignored
-    node_forge.util.removeItem(null, id, 'k', ['web']);
-
-    const afterWeb = readObjectFromWeb(id);
-    assert.deepStrictEqual(afterWeb, { other: 5 });
-    // flash mock should have recorded the failing getItem call only
-    assert.strictEqual(flashMock.getItemCalls.length, 1);
-  });
-
-  it('flash getItem error and web unavailable (error propagates)', function () {
-    const flashMock = createFlashMock({
-      getItem(id) {
-        return {
-          rval: null,
-          error: { message: 'flashGetFail', id: 101, name: 'FlashGetError' }
-        };
-      }
-    });
-    const id = 'noWebAndFlashError';
-    // make web storage unavailable
-    delete global.localStorage;
-    localStorage = undefined;
+    }
+    const errFlash = new FlashGetErrorAPI();
 
     assert.throws(() => {
-      node_forge.util.removeItem(null, id, 'any', ['web']);
-    }, err => err.message === 'WebStorage not available.');
+      node_forge.util.removeItem(errFlash, 'flashStore', 'anyKey', ['flash']);
+    }, /flash get failed/);
   });
 
-  it('flash removeItem error on last key', function () {
-    const flashMock = createFlashMock({
-      removeItem(id) {
-        return {
-          rval: false,
-          error: { message: 'removeFail', id: 55, name: 'RemoveError' }
-        };
+  it('flash setItem error propagates as Error', function () {
+    class FlashSetErrorAPI extends MockFlashAPI {
+      setItem(id, value) {
+        this.calls.setItem.push({ id, value });
+        return { rval: false, error: { message: 'flash set failed' } };
       }
-    });
-    const id = 'flashSoloError';
-    writeObjectToFlash(flashMock, id, { only: 'val' });
+    }
+    const errFlash = new FlashSetErrorAPI();
+    errFlash.setItem('flashStore', encodeObj({ toRemove: 1, other: 2 }));
 
     assert.throws(() => {
-      node_forge.util.removeItem(flashMock, id, 'only', ['flash']);
-    }, err => err.message === 'removeFail' && err.id === 55 && err.name === 'RemoveError');
+      node_forge.util.removeItem(errFlash, 'flashStore', 'toRemove', ['flash']);
+    }, /flash set failed/);
   });
 
-  it('both storage, flash removeItem error, fallback to web', function () {
-    const flashMock = createFlashMock({
-      removeItem(id) {
-        return {
-          rval: false,
-          error: { message: 'removeFail', id: 55, name: 'RemoveError' }
-        };
-      }
-    });
-    const id = 'bothFallback';
-    const obj = { only: 'val' };
-    // write same object to web storage (will succeed)
-    writeObjectToWeb(id, obj);
-    // flash also has the object (will fail)
-    writeObjectToFlash(flashMock, id, obj);
+  it('number entry leads to TypeError when using "in"', function () {
+    const numStore = encodeObj(123);
+    web.setItem('numberStore', numStore);
 
-    // request only web storage – flash error is bypassed
-    node_forge.util.removeItem(null, id, 'only', ['web']);
-
-    // web storage should have removed the entry entirely
-    assert.strictEqual(global.localStorage.getItem(id), null);
-    // flash should not have been called
-    assert.strictEqual(flashMock.removeItemCalls.length, 0);
-  });
-
-  it('unknown location type results in thrown falsy value', function () {
-    const id = 'unknownLoc';
     assert.throws(() => {
-      node_forge.util.removeItem(null, id, 'any', ['alien']);
-    }, err => !err); // err is null/undefined (falsy)
+      node_forge.util.removeItem(null, 'numberStore', 'any');
+    }, /Cannot use 'in' operator to search for 'any' in 123/);
+  });
+
+  it('location array with numeric identifier throws TypeError', function () {
+    assert.throws(() => {
+      node_forge.util.removeItem(null, 'store', 'k', [123]);
+    });
+  });
+
+  it('null location argument causes TypeError during iteration', function () {
+    assert.throws(() => {
+      node_forge.util.removeItem(null, 'store', 'k', null);
+    });
   });
 });

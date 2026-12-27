@@ -1,421 +1,463 @@
+/* eslint-env mocha */
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/**
- * Helper that mimics a Web‑Worker‑like object.
- * It stores the listener added via `addEventListener('message', …)`
- * and allows the test to trigger a message event manually.
- */
-class MockWorker {
-  constructor() {
-    this._listener = null;
-    this.sentMessages = []; // messages posted *to* the worker (postMessage)
-  }
-  addEventListener(event, listener) {
-    if (event === 'message') this._listener = listener;
-  }
-  removeEventListener(event, listener) {
-    if (event === 'message' && this._listener === listener) this._listener = null;
-  }
-  postMessage(msg) {
-    this.sentMessages.push(msg);
-  }
-  /** Simulate the worker sending a message back to the main thread. */
-  triggerMessage(data) {
-    if (typeof this._listener === 'function') {
-      this._listener({ data });
-    }
-  }
-  reset() {
-    this._listener = null;
-    this.sentMessages = [];
-  }
-}
-
-/**
- * Mock of the `self` object that exists inside a Web‑Worker.
- */
-class MockSelf {
-  constructor() {
-    this._listener = null;
-    this.sentMessages = []; // messages posted *from* the worker (postMessage)
-  }
-  addEventListener(event, listener) {
-    if (event === 'message') this._listener = listener;
-  }
-  removeEventListener(event, listener) {
-    if (event === 'message' && this._listener === listener) this._listener = null;
-  }
-  postMessage(msg) {
-    this.sentMessages.push(msg);
-  }
-  /** Simulate the main thread replying to the worker. */
-  triggerMessage(data) {
-    if (typeof this._listener === 'function') {
-      this._listener({ data });
-    }
-  }
-  reset() {
-    this._listener = null;
-    this.sentMessages = [];
-  }
-}
-
-/**
- * Convenience accessor for the PRNG context under test.
- */
-function getCtx() {
-  return node_forge.random;
-}
-
-/* -------------------------------------------------------------------------
- * Ensure a global `self` identifier exists so that the library code can
- * reference it without throwing a ReferenceError, even when we do not
- * provide a real worker‑self implementation.
- * ------------------------------------------------------------------------- */
-global.self = undefined;
-
 describe('random.registerWorker', function () {
-  /** The mock worker used for the “main‑thread” branch of registerWorker. */
+  let ctx;
   let mockWorker;
-  /** The mock self used for the “worker‑self” branch. */
   let mockSelf;
-
-  /** Reference to the PRNG context (node_forge.random) – kept for clarity. */
-  const prng = node_forge.random;
-
-  beforeEach(function () {
-    // Fresh instances before each test.
-    mockWorker = new MockWorker();
-    mockSelf = new MockSelf();
-  });
-
-  afterEach(function () {
-    // Clean up.
-    mockWorker.reset();
-    mockWorker = null;
-    mockSelf.reset();
-    mockSelf = null;
-    delete global.self; // remove any shimmed self
-    // Re‑create the identifier for the next test.
-    global.self = undefined;
-  });
+  let mainThreadListener;
 
   // -------------------------------------------------------------------------
-  //  The actual test cases.
+  // Helper to create a mock "self" / worker‑like object.
   // -------------------------------------------------------------------------
-
-  it('registerWorker – self (worker === self) – basic request/response', function (done) {
-    const ctx = getCtx();
-    // make self point to our mock
-    global.self = mockSelf;
-
-    // register the mock as the worker (identical to self)
-    ctx.registerWorker(mockSelf);
-
-    // after registration, ctx.seedFile should be replaced
-    assert.strictEqual(typeof ctx.seedFile, 'function');
-
-    // invoke seedFile requesting 3 bytes
-    ctx.seedFile(3, function (err, bytes) {
-      assert.ifError(err);
-      assert.strictEqual(bytes, 'ABC');
-      // listener must have been removed
-      assert.strictEqual(mockSelf._listener, null);
-      done();
-    });
-
-    // the seedFile implementation should have posted a request message
-    assert.strictEqual(mockSelf.sentMessages.length, 1);
-    assert.deepStrictEqual(mockSelf.sentMessages[0], {
-      forge: { prng: { needed: 3 } }
-    });
-
-    // simulate the main thread replying with three bytes
-    mockSelf.triggerMessage({
-      forge: { prng: { err: null, bytes: 'ABC' } }
-    });
-  });
-
-  it('registerWorker – self (worker === self) – error propagation', function (done) {
-    const ctx = getCtx();
-    global.self = mockSelf;
-    ctx.registerWorker(mockSelf);
-
-    const testError = new Error('entropy-failed');
-
-    ctx.seedFile(2, function (err, bytes) {
-      assert.strictEqual(err, testError);
-      assert.strictEqual(bytes, null);
-      assert.strictEqual(mockSelf._listener, null); // listener removed
-      done();
-    });
-
-    mockSelf.triggerMessage({
-      forge: { prng: { err: testError, bytes: null } }
-    });
-  });
-
-  it('registerWorker – self (worker === self) – zero‑byte request', function (done) {
-    const ctx = getCtx();
-    global.self = mockSelf;
-    ctx.registerWorker(mockSelf);
-
-    ctx.seedFile(0, function (err, bytes) {
-      assert.ifError(err);
-      assert.strictEqual(bytes, '');
-      assert.strictEqual(mockSelf._listener, null);
-      done();
-    });
-
-    // even for zero bytes a message is posted
-    assert.strictEqual(mockSelf.sentMessages.length, 1);
-    mockSelf.triggerMessage({
-      forge: { prng: { err: null, bytes: '' } }
-    });
-  });
-
-  it('registerWorker – self (worker === self) – repeated calls', function (done) {
-    const ctx = getCtx();
-    global.self = mockSelf;
-    ctx.registerWorker(mockSelf);
-
-    // first call
-    ctx.seedFile(1, function (err, bytes) {
-      assert.ifError(err);
-      assert.strictEqual(bytes, 'X');
-      // second call should still work after listener removal
-      ctx.seedFile(1, function (err2, bytes2) {
-        assert.ifError(err2);
-        assert.strictEqual(bytes2, 'Y');
-        done();
-      });
-      // trigger second response
-      mockSelf.triggerMessage({
-        forge: { prng: { err: null, bytes: 'Y' } }
-      });
-    });
-
-    // trigger first response
-    mockSelf.triggerMessage({
-      forge: { prng: { err: null, bytes: 'X' } }
-    });
-  });
-
-  it('registerWorker – self (worker === self) – callback not a function (null)', function () {
-    const ctx = getCtx();
-    global.self = mockSelf;
-    ctx.registerWorker(mockSelf);
-
-    // invoke with null callback – the listener will later try to call it
-    ctx.seedFile(4, null);
-
-    // simulate a normal response; we expect a TypeError to be thrown
-    assert.throws(() => {
-      mockSelf.triggerMessage({
-        forge: { prng: { err: null, bytes: 'ABCD' } }
-      });
-    }, TypeError);
-  });
-
-  it('registerWorker – self (worker === self) – callback not a function (number)', function () {
-    const ctx = getCtx();
-    global.self = mockSelf;
-    ctx.registerWorker(mockSelf);
-
-    ctx.seedFile(2, 123); // non‑function
-
-    assert.throws(() => {
-      mockSelf.triggerMessage({
-        forge: { prng: { err: null, bytes: 'AB' } }
-      });
-    }, TypeError);
-  });
-
-  it('registerWorker – self (worker === self) – malformed message data', function () {
-    const ctx = getCtx();
-    global.self = mockSelf;
-    ctx.registerWorker(mockSelf);
-
-    let callbackCalled = false;
-    ctx.seedFile(1, function () {
-      callbackCalled = true;
-    });
-
-    // message without the expected forge.prng structure – should be ignored
-    mockSelf.triggerMessage({ data: { wrong: true } });
-
-    // No exception should be thrown, listener should be cleared, callback not called
-    assert.strictEqual(mockSelf._listener, null);
-    assert.strictEqual(callbackCalled, false);
-  });
-
-  it('registerWorker – self missing EventTarget methods', function () {
-    const ctx = getCtx();
-    const badSelf = {}; // no addEventListener / postMessage
-    global.self = badSelf;
-
-    // The library should gracefully handle the missing methods without throwing.
-    const result = ctx.registerWorker(badSelf);
-    assert.strictEqual(result, undefined);
-  });
-
-  it('registerWorker – main thread (worker !== self) – listener registration', function () {
-    const ctx = getCtx();
-    // Ensure `self` exists (even if it isn’t a worker) so the library can
-    // safely compare `worker === self`.
-    global.self = {};
-
-    // stub seedFile to call back synchronously with 'XYZ'
-    ctx.seedFile = function (needed, cb) {
-      assert.strictEqual(needed, 4);
-      cb(null, 'XYZ');
-    };
-
-    ctx.registerWorker(mockWorker);
-    // after registration a listener must be stored on the mock worker
-    assert.strictEqual(typeof mockWorker._listener, 'function');
-  });
-
-  it('registerWorker – main thread – single request handling', function (done) {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
-    // stub seedFile to respond with 'XYZ'
-    ctx.seedFile = function (needed, cb) {
-      assert.strictEqual(needed, 4);
-      cb(null, 'XYZ');
-    };
-
-    ctx.registerWorker(mockWorker);
-
-    // simulate worker sending a request
-    mockWorker.triggerMessage({
-      forge: { prng: { needed: 4 } }
-    });
-
-    // the listener should have posted a response back to the worker
-    // (asynchronously, but our stub calls back synchronously)
-    assert.strictEqual(mockWorker.sentMessages.length, 1);
-    assert.deepStrictEqual(mockWorker.sentMessages[0], {
-      forge: { prng: { err: null, bytes: 'XYZ' } }
-    });
-    done();
-  });
-
-  it('registerWorker – main thread – multiple sequential requests', function (done) {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
-    // make seedFile return different values on successive calls
-    const responses = ['AA', 'BB'];
-    let callCount = 0;
-    ctx.seedFile = function (needed, cb) {
-      const resp = responses[callCount++];
-      cb(null, resp);
-    };
-
-    ctx.registerWorker(mockWorker);
-
-    // first request
-    mockWorker.triggerMessage({ forge: { prng: { needed: 2 } } });
-    // second request
-    mockWorker.triggerMessage({ forge: { prng: { needed: 2 } } });
-
-    assert.strictEqual(mockWorker.sentMessages.length, 2);
-    assert.deepStrictEqual(mockWorker.sentMessages[0], {
-      forge: { prng: { err: null, bytes: 'AA' } }
-    });
-    assert.deepStrictEqual(mockWorker.sentMessages[1], {
-      forge: { prng: { err: null, bytes: 'BB' } }
-    });
-    done();
-  });
-
-  it('registerWorker – main thread – ignore non‑forge messages', function () {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
-    ctx.registerWorker(mockWorker);
-    // send a message that does not contain forge.prng
-    mockWorker.triggerMessage({ type: 'ping' });
-    // listener should ignore it: no seedFile call, no postMessage
-    assert.strictEqual(mockWorker.sentMessages.length, 0);
-  });
-
-  it('registerWorker – main thread – worker without postMessage', function () {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
-    // stub seedFile to call back with 'XYZ'
-    ctx.seedFile = function (needed, cb) {
-      cb(null, 'XYZ');
-    };
-
-    // worker has addEventListener but no postMessage
-    const badWorker = {
-      addEventListener: function (ev, listener) {
-        this._listener = listener;
+  function createMockEnv() {
+    return {
+      _listeners: {},
+      addEventListener(type, listener) {
+        if (!this._listeners[type]) {
+          this._listeners[type] = [];
+        }
+        this._listeners[type].push(listener);
       },
-      triggerMessage: function (msg) {
-        if (this._listener) this._listener({ data: msg });
+      removeEventListener(type, listener) {
+        if (!this._listeners[type]) return;
+        this._listeners[type] = this._listeners[type].filter(l => l !== listener);
+      },
+      postMessage(msg) {
+        // Store the last message for assertions.
+        this.lastMessage = msg;
+        // If this is the *worker* side, forward the message to the main‑thread
+        // listener that the test installs.
+        if (typeof mainThreadListener === 'function') {
+          // Simulate the main‑thread receiving the message.
+          mainThreadListener({ data: msg });
+        }
+      },
+      getMessageListener() {
+        // Return the first registered "message" listener (the tests only ever
+        // register a single listener per environment).
+        return (this._listeners['message'] || [])[0];
       }
     };
+  }
 
-    ctx.registerWorker(badWorker);
+  // -------------------------------------------------------------------------
+  // Create a PRNG context before the suite runs.
+  // -------------------------------------------------------------------------
+  before(function () {
+    // node‑forge exposes a PRNG factory via `random.createInstance()`.
+    // The previous code attempted to use `random.create`, which does not exist.
+    ctx = node_forge.random.createInstance();
+  });
 
-    // simulate a proper entropy request and expect a TypeError because postMessage is missing
+  // -------------------------------------------------------------------------
+  // Set up fresh mock environments before each test.
+  // -------------------------------------------------------------------------
+  beforeEach(function () {
+    // Mock the main‑thread side (worker that receives messages from the
+    // self‑aware PRNG implementation).
+    mockWorker = createMockEnv();
+
+    // Mock the self (worker) side that the PRNG will talk to.
+    mockSelf = createMockEnv();
+
+    // Reset the placeholder that will capture the listener the main thread
+    // registers when `registerWorker` is called from the worker side.
+    mainThreadListener = null;
+
+    // Install the mock self globally and register it with the PRNG context.
+    // This makes `ctx.seedFile` become the self‑aware implementation that
+    // communicates via `postMessage`.
+    global.self = mockSelf;
+    ctx.registerWorker(mockSelf);
+  });
+
+  // -------------------------------------------------------------------------
+  // Clean up after each test.
+  // -------------------------------------------------------------------------
+  afterEach(function () {
+    mockWorker = null;
+    mockSelf = null;
+    mainThreadListener = null;
+    // Remove the global `self` to avoid leaking it into other tests.
+    delete global.self;
+  });
+
+  // -------------------------------------------------------------------------
+  // Dispose of the PRNG context after the suite finishes.
+  // -------------------------------------------------------------------------
+  after(function () {
+    ctx = null;
+  });
+
+  // -------------------------------------------------------------------------
+  // Tests for the self‑aware seedFile implementation.
+  // -------------------------------------------------------------------------
+  it('replaces ctx.seedFile with a self‑aware implementation', function (done) {
+    assert.strictEqual(typeof ctx.seedFile, 'function');
+
+    const cb = (err, bytes) => {
+      assert.strictEqual(err, null);
+      assert.strictEqual(bytes, 'ABCD');
+      // listener should have been removed
+      assert.strictEqual(
+        (mockSelf._listeners['message'] || []).length,
+        0,
+        'listener was not removed after callback'
+      );
+      done();
+    };
+
+    ctx.seedFile(4, cb);
+
+    // a listener must have been added
+    const listener = mockSelf.getMessageListener();
+    assert.ok(listener, 'listener was not added');
+
+    // verify the posted request message
+    assert.deepStrictEqual(
+      mockSelf.lastMessage,
+      { forge: { prng: { needed: 4 } } },
+      'postMessage payload is incorrect'
+    );
+
+    // simulate the response from the main thread
+    const responseEvent = {
+      data: {
+        forge: {
+          prng: {
+            err: null,
+            bytes: 'ABCD'
+          }
+        }
+      }
+    };
+    listener(responseEvent);
+  });
+
+  it('propagates error from the response message', function (done) {
+    const errObj = new Error('boom');
+    const cb = (err, bytes) => {
+      assert.strictEqual(err, errObj);
+      assert.strictEqual(bytes, 'XXXXX');
+      done();
+    };
+
+    ctx.seedFile(5, cb);
+    const listener = mockSelf.getMessageListener();
+    listener({
+      data: {
+        forge: {
+          prng: {
+            err: errObj,
+            bytes: 'XXXXX'
+          }
+        }
+      }
+    });
+  });
+
+  it('handles a response without an explicit err field (err becomes undefined)', function (done) {
+    let called = false;
+    const cb = (err, bytes) => {
+      called = true;
+      assert.strictEqual(err, undefined);
+      assert.strictEqual(bytes, 'ABC');
+      done();
+    };
+
+    ctx.seedFile(3, cb);
+    const listener = mockSelf.getMessageListener();
+    // message missing the `err` property
+    listener({
+      data: {
+        forge: {
+          prng: {
+            bytes: 'ABC'
+          }
+        }
+      }
+    });
+  });
+
+  it('supports concurrent seedFile calls with independent listeners', function (done) {
+    let cb1Called = false;
+    let cb2Called = false;
+
+    const cb1 = (err, bytes) => {
+      cb1Called = true;
+      assert.strictEqual(err, null);
+      assert.strictEqual(bytes, '12');
+      if (cb1Called && cb2Called) done();
+    };
+    const cb2 = (err, bytes) => {
+      cb2Called = true;
+      assert.strictEqual(err, null);
+      assert.strictEqual(bytes, 'ABCD');
+      if (cb1Called && cb2Called) done();
+    };
+
+    ctx.seedFile(2, cb1);
+    ctx.seedFile(4, cb2);
+
+    // two distinct listeners must exist
+    const listeners = mockSelf._listeners['message'] || [];
+    assert.strictEqual(listeners.length, 2, 'expected two listeners');
+
+    // first response
+    listeners[0]({
+      data: {
+        forge: {
+          prng: {
+            err: null,
+            bytes: '12'
+          }
+        }
+      }
+    });
+
+    // second response
+    listeners[1]({
+      data: {
+        forge: {
+          prng: {
+            err: null,
+            bytes: 'ABCD'
+          }
+        }
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Tests for the main‑thread side of registerWorker (worker object).
+  // -------------------------------------------------------------------------
+  it('attaches a listener that forwards needed bytes to ctx.seedFile and replies', function (done) {
+    // stub ctx.seedFile to avoid real entropy generation
+    ctx.seedFile = function (needed, cb) {
+      assert.strictEqual(needed, 6);
+      cb(null, 'XYZ123');
+    };
+
+    ctx.registerWorker(mockWorker);
+
+    // retrieve the listener that registerWorker added
+    const listener = mockWorker.getMessageListener();
+    assert.ok(listener, 'listener was not added to mockWorker');
+
+    // simulate a request from the worker
+    listener({
+      data: {
+        forge: {
+          prng: {
+            needed: 6
+          }
+        }
+      }
+    });
+
+    // verify that the worker received the correct response
+    assert.deepStrictEqual(
+      mockWorker.lastMessage,
+      { forge: { prng: { err: null, bytes: 'XYZ123' } } },
+      'worker response payload is incorrect'
+    );
+    done();
+  });
+
+  it('forwards errors from ctx.seedFile back to the worker', function (done) {
+    ctx.seedFile = function (needed, cb) {
+      assert.strictEqual(needed, 3);
+      cb('errX', '123');
+    };
+
+    ctx.registerWorker(mockWorker);
+    const listener = mockWorker.getMessageListener();
+
+    listener({
+      data: {
+        forge: {
+          prng: {
+            needed: 3
+          }
+        }
+      }
+    });
+
+    assert.deepStrictEqual(
+      mockWorker.lastMessage,
+      { forge: { prng: { err: 'errX', bytes: '123' } } },
+      'error response payload is incorrect'
+    );
+    done();
+  });
+
+  it('ignores unrelated messages', function () {
+    let seedFileCalled = false;
+    ctx.seedFile = function () {
+      seedFileCalled = true;
+    };
+
+    ctx.registerWorker(mockWorker);
+    const listener = mockWorker.getMessageListener();
+
+    // send a message that does not match the expected structure
+    listener({ data: { foo: 'bar' } });
+
+    assert.strictEqual(seedFileCalled, false, 'seedFile should not have been called');
+    assert.strictEqual(mockWorker.lastMessage, undefined, 'no postMessage should have been sent');
+  });
+
+  // -------------------------------------------------------------------------
+  // Validation of argument types / error handling.
+  // -------------------------------------------------------------------------
+  it('throws when worker lacks addEventListener (main‑thread path)', function () {
+    const badWorker = { addEventListener: 'not a function' };
     assert.throws(() => {
-      badWorker.triggerMessage({ forge: { prng: { needed: 3 } } });
+      ctx.registerWorker(badWorker);
     }, TypeError);
   });
 
-  it('registerWorker – invalid worker argument (null)', function () {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
+  it('throws when worker is null', function () {
     assert.throws(() => {
       ctx.registerWorker(null);
     }, TypeError);
   });
 
-  it('registerWorker – invalid worker argument (primitive number)', function () {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
-    assert.throws(() => {
-      ctx.registerWorker(42);
-    }, TypeError);
-  });
-
-  it('registerWorker – worker object without addEventListener', function () {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
+  it('throws ReferenceError when global self is undefined', function () {
+    delete global.self; // ensure self is not defined
     assert.throws(() => {
       ctx.registerWorker({});
+    }, ReferenceError);
+  });
+
+  it('throws TypeError when self lacks addEventListener (self path)', function () {
+    const badSelf = { removeEventListener: () => {}, postMessage: () => {} };
+    global.self = badSelf;
+    ctx.registerWorker(badSelf);
+    assert.throws(() => {
+      ctx.seedFile(1, () => {});
     }, TypeError);
   });
 
-  it('registerWorker – main thread listener registration error', function () {
-    const ctx = getCtx();
-    // Ensure `self` exists.
-    global.self = {};
-
-    const throwingWorker = {
-      addEventListener: function () {
-        throw new Error('listener registration failed');
+  it('throws TypeError when self lacks removeEventListener (self path, after response)', function () {
+    const badSelf = {
+      _listeners: {},
+      addEventListener(type, listener) {
+        if (!this._listeners[type]) this._listeners[type] = [];
+        this._listeners[type].push(listener);
+      },
+      // removeEventListener is intentionally missing
+      postMessage(msg) {
+        this.lastMessage = msg;
+      },
+      getMessageListener() {
+        return (this._listeners['message'] || [])[0];
       }
     };
+    global.self = badSelf;
+    ctx.registerWorker(badSelf);
+
+    const cb = () => {};
+    ctx.seedFile(4, cb);
+    const listener = badSelf.getMessageListener();
+
+    // simulate a proper response – the listener will try to call
+    // badSelf.removeEventListener and should throw
     assert.throws(() => {
-      ctx.registerWorker(throwingWorker);
-    }, /listener registration failed/);
+      listener({
+        data: {
+          forge: {
+            prng: {
+              err: null,
+              bytes: 'ABCD'
+            }
+          }
+        }
+      });
+    }, TypeError);
+  });
+
+  it('throws TypeError when self lacks postMessage (self path, during request)', function () {
+    const badSelf = {
+      _listeners: {},
+      addEventListener(type, listener) {
+        if (!this._listeners[type]) this._listeners[type] = [];
+        this._listeners[type].push(listener);
+      },
+      removeEventListener(type, listener) {
+        if (!this._listeners[type]) return;
+        this._listeners[type] = this._listeners[type].filter(l => l !== listener);
+      }
+      // postMessage is missing
+    };
+    global.self = badSelf;
+    ctx.registerWorker(badSelf);
+    assert.throws(() => {
+      ctx.seedFile(2, () => {});
+    }, TypeError);
+  });
+
+  it('throws TypeError when self listener receives event without data', function () {
+    const goodSelf = createMockEnv();
+    global.self = goodSelf;
+    ctx.registerWorker(goodSelf);
+
+    ctx.seedFile(3, () => {});
+    const listener = goodSelf.getMessageListener();
+
+    assert.throws(() => {
+      listener({}); // no data property
+    }, TypeError);
+  });
+
+  it('throws TypeError when main‑thread listener receives event without data', function () {
+    global.self = {}; // any object, just to avoid ReferenceError
+    ctx.registerWorker(mockWorker);
+    const listener = mockWorker.getMessageListener();
+
+    assert.throws(() => {
+      listener({}); // missing data
+    }, TypeError);
+  });
+
+  it('throws TypeError when worker.addEventListener is not a function (main‑thread path)', function () {
+    const badWorker = { addEventListener: 'string', postMessage: () => {} };
+    global.self = {}; // ensure self exists
+    assert.throws(() => {
+      ctx.registerWorker(badWorker);
+    }, TypeError);
+  });
+
+  it('throws TypeError when worker.postMessage is not a function (main‑thread path)', function () {
+    const badWorker = {
+      addEventListener(type, listener) {
+        if (!this._listeners) this._listeners = {};
+        if (!this._listeners[type]) this._listeners[type] = [];
+        this._listeners[type].push(listener);
+      },
+      postMessage: 'not a function'
+    };
+    global.self = {}; // ensure self exists
+    ctx.registerWorker(badWorker);
+    const listener = badWorker._listeners['message'][0];
+
+    // stub ctx.seedFile to avoid real work
+    ctx.seedFile = function (needed, cb) {
+      cb(null, 'data');
+    };
+
+    assert.throws(() => {
+      listener({
+        data: {
+          forge: {
+            prng: {
+              needed: 4
+            }
+          }
+        }
+      });
+    }, TypeError);
   });
 });

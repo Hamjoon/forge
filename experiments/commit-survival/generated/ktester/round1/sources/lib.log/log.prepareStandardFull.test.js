@@ -2,176 +2,150 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('log.prepareStandardFull', function () {
-  // a fresh message object for each test
-  let msg;
+  let log;
+  let message;
 
+  // Runs once before all tests
   before(function () {
-    // No global initialization required for this module
+    // Grab the exported log namespace once
+    log = node_forge.log;
   });
 
+  // Runs before each test – create a fresh message object
   beforeEach(function () {
-    // create a minimal valid log message
-    msg = {
-      level: 'info',               // one of the defined levels
-      category: 'testCategory',    // arbitrary category string
-      message: 'Test message %s', // raw message (no interpolation yet)
-      arguments: ['arg1']          // extra arguments that would be used for interpolation
+    message = {
+      level: 'info',
+      category: 'testCategory',
+      message: 'Hello %s!',
+      arguments: ['World']
+      // note: no 'standard' or 'standardFull' keys yet
     };
   });
 
+  // Runs after each test – clean up any properties we may have added
   afterEach(function () {
-    // clean up the reference – not strictly necessary but keeps the
-    // test environment tidy
-    msg = null;
+    // Ensure the message object is returned to a clean state
+    delete message.standard;
+    delete message.standardFull;
   });
 
+  // Runs once after all tests – nothing special to clean up for this module
   after(function () {
-    // No teardown needed for node-forge's logging subsystem
+    // No global state to reset in this test suite
   });
 
-  it('should create standardFull when missing', function () {
-    // pre‑condition: standardFull does not exist
-    assert.ok(!('standardFull' in msg));
+  it('should create a standardFull property equal to the standard format when not present', function () {
+    // Act
+    log.prepareStandardFull(message);
 
-    // invoke the function under test
-    node_forge.log.prepareStandardFull(msg);
-
-    // verify that prepareStandard was called internally
-    assert.ok('standard' in msg, 'standard field should be added');
-
-    // expected format: "LEVEL [category] message"
-    const expectedStandardFull = `${msg.level.toUpperCase()} [${msg.category}] ${msg.message}`;
-
-    // the function copies the standard field to standardFull
-    assert.strictEqual(msg.standardFull, expectedStandardFull);
+    // Assert that `standard` was created by prepareStandard
+    assert.ok('standard' in message, 'standard property should be added');
+    // Assert that `standardFull` mirrors `standard`
+    assert.strictEqual(message.standardFull, message.standard,
+      'standardFull should be identical to standard when full is not prepared');
   });
 
-  it('should leave existing standardFull untouched', function () {
-    // set an existing standardFull value
-    const existing = 'already set';
-    msg.standardFull = existing;
+  it('should leave an existing standardFull property untouched', function () {
+    // Arrange – give the message a pre‑existing standardFull
+    message.standardFull = 'pre‑existing value';
 
-    // also set a standard field to see that it is not overwritten
-    msg.standard = 'SHOULD NOT CHANGE';
+    // Act
+    log.prepareStandardFull(message);
 
-    // invoke the function under test
-    node_forge.log.prepareStandardFull(msg);
-
-    // ensure the original value is preserved
-    assert.strictEqual(msg.standardFull, existing);
-    // ensure the standard field was not altered by the call
-    assert.strictEqual(msg.standard, 'SHOULD NOT CHANGE');
+    // Assert – the original value is preserved
+    assert.strictEqual(message.standardFull, 'pre‑existing value',
+      'existing standardFull should not be overwritten');
+    // Also ensure that `standard` is NOT added (function returns early when standardFull exists)
+    assert.ok(!('standard' in message),
+      'standard property should not be added when standardFull already exists');
   });
 
-    it('should behave according to the specification for all cases', function () {
-        // -----------------------------------------------------------------------
-        // Test case definitions (mirroring the supplied JSON)
-        // -----------------------------------------------------------------------
-        const cases = [
-          {
-            description:
-              "When both 'standardFull' and 'standard' are missing, prepareStandardFull " +
-              "should create 'standard' via prepareStandard and copy it to 'standardFull'.",
-            // input message object
-            message: {
-              level: 'info',
-              category: 'testCat',
-              message: 'Hello %s',
-              arguments: ['World']
-            },
-            // expectations
-            expectStandard: 'INFO [testCat] Hello %s',
-            expectStandardFull: 'INFO [testCat] Hello %s',
-            // 'standard' should not exist beforehand
-            preExistingStandard: false,
-            preExistingStandardFull: false
-          },
-          {
-            description:
-              "If 'standardFull' already exists, the function must return early without " +
-              "adding a 'standard' property.",
-            message: {
-              standardFull: 'already set',
-              level: 'warning',
-              category: 'cat',
-              message: 'Ignored',
-              arguments: []
-            },
-            expectStandard: undefined, // no new standard should be added
-            expectStandardFull: 'already set',
-            preExistingStandard: false,
-            preExistingStandardFull: true
-          },
-          {
-            description:
-              "When 'standardFull' is missing but a 'standard' property already exists, " +
-              "prepareStandardFull should copy that value to 'standardFull' and leave 'standard' untouched.",
-            message: {
-              standard: 'CUSTOM STANDARD',
-              level: 'debug',
-              category: 'cat2',
-              message: 'Unused',
-              arguments: []
-            },
-            expectStandard: 'CUSTOM STANDARD',
-            expectStandardFull: 'CUSTOM STANDARD',
-            preExistingStandard: true,
-            preExistingStandardFull: false
-          }
-        ];
-    
-        // -----------------------------------------------------------------------
-        // Execute each case
-        // -----------------------------------------------------------------------
-        cases.forEach(({ description, message, expectStandard, expectStandardFull,
-                         preExistingStandard, preExistingStandardFull }) => {
-          // Clone the message to avoid cross‑test mutation
-          msg = JSON.parse(JSON.stringify(message));
-    
-          // Sanity check the pre‑conditions
-          assert.strictEqual(
-            Object.prototype.hasOwnProperty.call(msg, 'standardFull'),
-            preExistingStandardFull,
-            `${description} – pre‑condition for 'standardFull' failed`
-          );
-          assert.strictEqual(
-            Object.prototype.hasOwnProperty.call(msg, 'standard'),
-            preExistingStandard,
-            `${description} – pre‑condition for 'standard' failed`
-          );
-    
-          // Call the function under test
-          node_forge.log.prepareStandardFull(msg);
-    
-          // -------------------------------------------------------------------
-          // Verify expectations
-          // -------------------------------------------------------------------
-          if (expectStandard !== undefined) {
-            // 'standard' should exist and have the expected value
-            assert.ok('standard' in msg, `${description} – 'standard' missing`);
-            assert.strictEqual(
-              msg.standard,
-              expectStandard,
-              `${description} – unexpected 'standard' value`
-            );
-          } else {
-            // When undefined we expect that the function did NOT create it
-            assert.ok(
-              !('standard' in msg),
-              `${description} – 'standard' should not have been added`
-            );
-          }
-    
-          // 'standardFull' must always exist after the call
-          assert.ok(
-            'standardFull' in msg,
-            `${description} – 'standardFull' missing after call`
-          );
-          assert.strictEqual(
-            msg.standardFull,
-            expectStandardFull,
-            `${description} – unexpected 'standardFull' value`
-          );
-        });
+  it('should handle all prepareStandardFull edge‑cases as defined in the test matrix', function () {
+    // Test matrix (mirrors the JSON supplied in the task description)
+    const cases = [
+      {
+        description: 'Message has no `standard` or `standardFull`. Should create both.',
+        input: {
+          level: 'info',
+          category: 'cat',
+          message: 'test'
+        },
+        expected: {
+          standard: 'INFO [cat] test',
+          standardFull: 'INFO [cat] test'
+        }
+      },
+      {
+        description: 'Message already contains a `standard` but no `standardFull`. Should copy `standard`.',
+        input: {
+          level: 'warning',
+          category: 'cat',
+          message: 'msg',
+          standard: 'CUSTOM PRESET'
+        },
+        expected: {
+          standard: 'CUSTOM PRESET',
+          standardFull: 'CUSTOM PRESET'
+        }
+      },
+      {
+        description: 'Message already has `standardFull`. Function must return early.',
+        input: {
+          level: 'debug',
+          category: 'cat',
+          message: 'msg',
+          standardFull: 'ALREADY SET'
+        },
+        expected: {
+          // only standardFull is expected; `standard` must NOT be added
+          standardFull: 'ALREADY SET'
+        }
+      },
+      {
+        description: 'Both `standard` and `standardFull` are present. No changes should be made.',
+        input: {
+          level: 'error',
+          category: 'cat',
+          message: 'msg',
+          standard: 'PRESET',
+          standardFull: 'EXISTING'
+        },
+        expected: {
+          standard: 'PRESET',
+          standardFull: 'EXISTING'
+        }
+      }
+    ];
+
+    // Iterate over each case, exercising the function and asserting expectations
+    cases.forEach(function (tc) {
+      // Clone the input object so mutations in one iteration do not affect others
+      const msg = JSON.parse(JSON.stringify(tc.input));
+
+      // Act: invoke the function under test
+      log.prepareStandardFull(msg);
+
+      // Assert each expected property
+      Object.keys(tc.expected).forEach(function (prop) {
+        assert.strictEqual(
+          msg[prop],
+          tc.expected[prop],
+          `${tc.description} – expected ${prop} to be "${tc.expected[prop]}"`
+        );
       });
+
+      // Additional guard: if `standardFull` was NOT expected, ensure it was NOT added
+      if (!('standardFull' in tc.expected)) {
+        assert.ok(!('standardFull' in msg),
+          `${tc.description} – standardFull should not exist`);
+      }
+
+      // If the test case does NOT define an expected `standard`, verify that the
+      // function indeed did NOT create it (this is the case where standardFull already existed)
+      if (!('standard' in tc.expected)) {
+        assert.ok(!('standard' in msg),
+          `${tc.description} – standard should not exist`);
+      }
+    });
+  });
 });

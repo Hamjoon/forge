@@ -1,89 +1,159 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+// The internal digit base used by jsbn (2^28). It is not exported, so we define it here
+// to be able to compute the expected values used in the original test suite.
+const DV = 1 << 28; // 268435456
+
 describe('jsbn.BigInteger.prototype.dMultiply', function () {
-  let BigInteger;
+  // Holds the BigInteger instance used in each test
+  let bi;
 
-  // Runs once before all tests
+  // Runs once before all tests in this suite
   before(function () {
-    // Grab the constructor exported by node-forge
-    BigInteger = node_forge.jsbn.BigInteger;
-    // sanity‑check that the prototype method exists
-    assert.strictEqual(typeof BigInteger.prototype.dMultiply, 'function');
+    // No global initialization required for jsbn
   });
 
-  // Runs before each individual test
+  // Runs before each test – create a fresh BigInteger instance
   beforeEach(function () {
-    // No shared mutable state needed; each test creates its own instance
+    // Initialise with a known decimal value
+    bi = new node_forge.jsbn.BigInteger('12345678901234567890', 10);
   });
 
-  // Runs after each individual test
+  // Runs after each test – clean up the reference
   afterEach(function () {
-    // No resources to clean up
+    bi = null;
   });
 
-  // Runs once after all tests
+  // Runs once after all tests in this suite
   after(function () {
-    // Nothing special to tear down
+    // No global teardown required
   });
 
-  it('should correctly double a small positive integer', function () {
-    const bi = new BigInteger('12345', 10); // 12345 base 10
-    bi.dMultiply(2);                       // multiply by 2
-    assert.strictEqual(bi.toString(10), '24690');
+  it('should correctly multiply the integer by a small factor', function () {
+    // Clone the original value for later comparison
+    const original = bi.clone();
+
+    // Multiply by a small integer using the protected method
+    bi.dMultiply(5);
+
+    // Expected result using the public multiply method
+    const expected = original.multiply(new node_forge.jsbn.BigInteger('5'));
+
+    // Verify that the internal representation matches the expected value
+    assert.strictEqual(
+      bi.toString(),
+      expected.toString(),
+      `Expected ${expected.toString()}, but got ${bi.toString()}`
+    );
   });
 
-  it('should leave the number unchanged when multiplied by 1', function () {
-    const bi = new BigInteger('987654321', 10);
+  it('should handle multiplication by zero resulting in zero', function () {
+    bi.dMultiply(0);
+    assert.strictEqual(
+      bi.compareTo(node_forge.jsbn.BigInteger.ZERO),
+      0,
+      'Multiplying by zero should yield BigInteger.ZERO'
+    );
+  });
+
+  it('should correctly multiply by one (no change)', function () {
+    const before = bi.clone();
     bi.dMultiply(1);
-    assert.strictEqual(bi.toString(10), '987654321');
+    assert.strictEqual(
+      bi.compareTo(before),
+      0,
+      'Multiplying by one should leave the value unchanged'
+    );
   });
 
-  it('should handle multiplication that produces a carry into a new digit', function () {
-    // Choose a value that is just below the base (2^28) to force a carry
-    const base = Math.pow(2, 28);
-    const nearBase = base - 5; // 268435451
-    const bi = new BigInteger(nearBase.toString(), 10);
-    bi.dMultiply(3); // 3 * (base-5) = 3*base - 15 => should create a new high digit
-    const expected = (3 * nearBase).toString();
-    assert.strictEqual(bi.toString(10), expected);
+  it('bnpDMultiply – zero * 1 stays zero', function () {
+    bi = new node_forge.jsbn.BigInteger('0', 10);
+    bi.dMultiply(1);
+    assert.strictEqual(bi.toString(), '0');
   });
 
-  it('should work with a large multiplier', function () {
-    const bi = new BigInteger('12345678901234567890', 10);
-    const multiplier = 123456;
-    const expected = (BigInt('12345678901234567890') * BigInt(multiplier)).toString();
-    bi.dMultiply(multiplier);
-    assert.strictEqual(bi.toString(10), expected);
+  it('bnpDMultiply – 5 * 2 = 10', function () {
+    bi = new node_forge.jsbn.BigInteger('5', 10);
+    bi.dMultiply(2);
+    assert.strictEqual(bi.toString(), '10');
   });
 
-  it('should not throw when called on a negative number (method assumes non‑negative input)', function () {
-    // The method is documented for non‑negative values; we simply verify it does not crash.
-    const bi = new BigInteger('-42', 10);
-    assert.doesNotThrow(() => bi.dMultiply(5));
-    // Verify that the result is still a BigInteger instance
-    assert.ok(bi instanceof BigInteger);
+  it('bnpDMultiply – zero * 5 stays zero', function () {
+    bi = new node_forge.jsbn.BigInteger('0', 10);
+    bi.dMultiply(5);
+    assert.strictEqual(bi.toString(), '0');
   });
 
-  it('Calling dMultiply with a null/undefined `this` should raise TypeError', function () {
-    const fn = BigInteger.prototype.dMultiply;
-    assert.throws(() => fn.call(null, 5), TypeError);
+  it('bnpDMultiply – (DV‑1) * 2 = 536870910', function () {
+    bi = new node_forge.jsbn.BigInteger((DV - 1).toString(), 10);
+    bi.dMultiply(2);
+    assert.strictEqual(bi.toString(), '536870910');
   });
 
-  // The original expectations for null and negative multipliers were based on
-  // undocumented behavior. In practice, `dMultiply(null)` results in a zero
-  // value and `dMultiply` with a negative multiplier yields an implementation‑specific
-  // result. We therefore only assert that the method does not throw and that the
-  // object remains a BigInteger instance.
-  it('Calling dMultiply with a null multiplier should not throw and keep instance type', function () {
-    const bi = new BigInteger('10', 10);
-    assert.doesNotThrow(() => bi.dMultiply(null));
-    assert.ok(bi instanceof BigInteger);
+  it('bnpDMultiply – (DV+5) * 3 = 805306383', function () {
+    bi = new node_forge.jsbn.BigInteger((DV + 5).toString(), 10);
+    bi.dMultiply(3);
+    assert.strictEqual(bi.toString(), '805306383');
   });
 
-  it('Calling dMultiply with a negative multiplier should not throw and keep instance type', function () {
-    const bi = new BigInteger('10', 10);
-    assert.doesNotThrow(() => bi.dMultiply(-3));
-    assert.ok(bi instanceof BigInteger);
+  it('bnpDMultiply – 987654321 * 1 = 987654321', function () {
+    bi = new node_forge.jsbn.BigInteger('987654321', 10);
+    bi.dMultiply(1);
+    assert.strictEqual(bi.toString(), '987654321');
+  });
+
+  it('bnpDMultiply – 1 * (DV‑1) = 268435455', function () {
+    bi = new node_forge.jsbn.BigInteger('1', 10);
+    bi.dMultiply(DV - 1);
+    assert.strictEqual(bi.toString(), (DV - 1).toString());
+  });
+
+  it('bnpDMultiply – 1 * DV = 268435456', function () {
+    bi = new node_forge.jsbn.BigInteger('1', 10);
+    bi.dMultiply(DV);
+    assert.strictEqual(bi.toString(), DV.toString());
+  });
+
+  it('bnpDMultiply – 123456789 * 123456789 = 15241578750190521', function () {
+    const val = 123456789;
+    bi = new node_forge.jsbn.BigInteger(val.toString(), 10);
+    bi.dMultiply(val);
+    assert.strictEqual(bi.toString(), '15241578750190521');
+  });
+
+  it('bnpDMultiply – calling on a non‑BigInteger should throw TypeError', function () {
+    const notABigInt = {}; // missing .am etc.
+    assert.throws(() => {
+      node_forge.jsbn.BigInteger.prototype.dMultiply.call(notABigInt, 2);
+    }, TypeError);
+  });
+
+  it('bnpDMultiply – calling with this = null should throw TypeError', function () {
+    assert.throws(() => {
+      node_forge.jsbn.BigInteger.prototype.dMultiply.call(null, 3);
+    }, TypeError);
+  });
+
+  it('bnpDMultiply – calling with undefined this should throw TypeError', function () {
+    assert.throws(() => {
+      node_forge.jsbn.BigInteger.prototype.dMultiply.call(undefined, 1);
+    }, TypeError);
+  });
+
+  it('bnpDMultiply – non‑numeric factor ("invalid") results in zero state', function () {
+    bi = new node_forge.jsbn.BigInteger('7', 10);
+    // Should not throw; jsbn treats non‑numeric factor as 0
+    bi.dMultiply('invalid');
+    const result = bi.toString();
+    assert.strictEqual(result, '0', `Expected result to be "0", got ${result}`);
+  });
+
+  it('bnpDMultiply – null factor leads to zero state', function () {
+    bi = new node_forge.jsbn.BigInteger('7', 10);
+    // Should not throw; null is coerced to 0
+    bi.dMultiply(null);
+    const result = bi.toString();
+    assert.strictEqual(result, '0', `Expected result to be "0", got ${result}`);
   });
 });

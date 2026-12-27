@@ -11,10 +11,11 @@ describe('util.ByteBuffer.prototype.putInt24', function () {
 
   // Runs before each test – create a fresh buffer
   beforeEach(function () {
+    // util.ByteBuffer is an alias for ByteStringBuffer
     buf = new node_forge.util.ByteBuffer();
   });
 
-  // Runs after each test – discard the buffer
+  // Runs after each test – clean up reference
   afterEach(function () {
     buf = null;
   });
@@ -25,55 +26,48 @@ describe('util.ByteBuffer.prototype.putInt24', function () {
   });
 
   it('should write a 24‑bit integer in big‑endian order', function () {
-    // 0x010203 => bytes 0x01, 0x02, 0x03
-    buf.putInt24(0x010203);
-    const out = buf.getBytes();
-    assert.strictEqual(out.length, 3);
-    assert.strictEqual(out.charCodeAt(0), 0x01);
-    assert.strictEqual(out.charCodeAt(1), 0x02);
-    assert.strictEqual(out.charCodeAt(2), 0x03);
+    // 0x112233 => bytes 0x11, 0x22, 0x33
+    buf.putInt24(0x112233);
+    // toHex converts the internal binary string to a hex representation
+    assert.strictEqual(buf.toHex(), '112233');
   });
 
-  it('should correctly handle the maximum 24‑bit value (0xFFFFFF)', function () {
-    buf.putInt24(0xFFFFFF);
-    const out = buf.getBytes();
-    assert.strictEqual(out.length, 3);
-    assert.strictEqual(out.charCodeAt(0), 0xFF);
-    assert.strictEqual(out.charCodeAt(1), 0xFF);
-    assert.strictEqual(out.charCodeAt(2), 0xFF);
+  it('should return the buffer instance to allow chaining', function () {
+    const ret = buf.putInt24(0x010203);
+    assert.strictEqual(ret, buf, 'Method should return the same buffer instance');
+    // chaining test – call another method after putInt24
+    ret.putByte(0xFF);
+    assert.strictEqual(buf.toHex(), '010203ff');
   });
 
-  it('should correctly handle zero', function () {
+  it('should correctly truncate values larger than 24 bits', function () {
+    // 0x12345678 -> lower 24 bits are 0x345678
+    buf.putInt24(0x12345678);
+    assert.strictEqual(buf.toHex(), '345678');
+  });
+
+  it('should handle zero correctly', function () {
     buf.putInt24(0);
-    const out = buf.getBytes();
-    assert.strictEqual(out.length, 3);
-    assert.strictEqual(out.charCodeAt(0), 0x00);
-    assert.strictEqual(out.charCodeAt(1), 0x00);
-    assert.strictEqual(out.charCodeAt(2), 0x00);
+    assert.strictEqual(buf.toHex(), '000000');
   });
 
-  it('should correctly encode a negative number using two’s complement', function () {
-    // -1 => 0xFFFFFFFF, the lower 24 bits are 0xFF,0xFF,0xFF
-    buf.putInt24(-1);
-    const out = buf.getBytes();
-    assert.strictEqual(out.length, 3);
-    assert.strictEqual(out.charCodeAt(0), 0xFF);
-    assert.strictEqual(out.charCodeAt(1), 0xFF);
-    assert.strictEqual(out.charCodeAt(2), 0xFF);
+  it('should work after previous writes (buffer concatenation)', function () {
+    // Write some initial data
+    buf.putByte(0xAA).putByte(0xBB);
+    // Then write a 24‑bit integer
+    buf.putInt24(0x112233);
+    // Expected sequence: AA BB 11 22 33
+    assert.strictEqual(buf.toHex(), 'aabb112233');
   });
 
-  it('should be chainable (return the buffer itself)', function () {
-    const ret = buf.putInt24(0x112233);
-    assert.strictEqual(ret, buf);
-  });
-
-    it('should truncate values larger than 24 bits to the lower 24 bits', function () {
-        // 0x1234567 => lower 24 bits = 0x234567
-        buf.putInt24(0x1234567);
-        const out = buf.getBytes();
-        assert.strictEqual(out.length, 3);
-        assert.strictEqual(out.charCodeAt(0), 0x23);
-        assert.strictEqual(out.charCodeAt(1), 0x45);
-        assert.strictEqual(out.charCodeAt(2), 0x67);
+    it('should correctly encode negative numbers (two‑s complement)', function () {
+        // -1 in 24‑bit two’s complement is 0xFFFFFF
+        buf.putInt24(-1);
+        assert.strictEqual(buf.toHex(), 'ffffff');
+    
+        // -0x123456 should become 0xEDCBAA (24‑bit two’s complement)
+        buf.clear();
+        buf.putInt24(-0x123456);
+        assert.strictEqual(buf.toHex(), 'edcbaa');
       });
 });

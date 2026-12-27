@@ -1,93 +1,76 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+const BigInteger = node_forge.jsbn.BigInteger;
+
 describe('jsbn.BigInteger.prototype.bitCount', function () {
-  // No global setup needed
+  // Helper to count bits in a binary string
+  function countOnes(str) {
+    return (str.match(/1/g) || []).length;
+  }
+
+  // Instances used in the tests
+  let zero, one, five, fifteen, max32, bigNum;
+
   before(function () {
-    // Runs once before all tests
+    // Runs once before all tests – nothing to initialise globally.
   });
 
   beforeEach(function () {
-    // Runs before each test – nothing to initialise for now
+    // Create fresh BigInteger objects before each test case.
+    // Use string arguments to avoid the constructor overload that expects a RNG.
+    zero   = new BigInteger('0');
+    one    = new BigInteger('1');
+    five   = new BigInteger('5');          // 0b101
+    fifteen= new BigInteger('15');        // 0b1111
+    max32  = new BigInteger('4294967295'); // 0xFFFFFFFF, 32 ones
+    // A larger number to ensure the algorithm works across multiple digits.
+    bigNum = new BigInteger('12345678901234567890');
   });
 
   afterEach(function () {
-    // Runs after each test – nothing to clean up
+    // Clean up references – not strictly required but mirrors typical pattern.
+    zero = one = five = fifteen = max32 = bigNum = null;
   });
 
   after(function () {
-    // Runs once after all tests
+    // Runs once after all tests – nothing to clean up.
   });
 
   it('should return 0 for the integer 0', function () {
-    // Construct using a decimal string to avoid the rng requirement of the number ctor
-    const bi = new node_forge.jsbn.BigInteger('0');
-    assert.strictEqual(bi.bitCount(), 0);
-  });
-
-  it('should correctly count bits for small positive integers', function () {
-    const cases = [
-      { val: 1, bits: 1 },   // 1 => 1
-      { val: 2, bits: 1 },   // 10 => 1
-      { val: 3, bits: 2 },   // 11 => 2
-      { val: 4, bits: 1 },   // 100 => 1
-      { val: 7, bits: 3 },   // 111 => 3
-      { val: 8, bits: 1 },   // 1000 => 1
-      { val: 15, bits: 4 },  // 1111 => 4
-      { val: 255, bits: 8 }, // 11111111 => 8
-    ];
-
-    cases.forEach(({ val, bits }) => {
-      // Use decimal string representation to avoid the rng requirement
-      const bi = new node_forge.jsbn.BigInteger(val.toString());
-      assert.strictEqual(
-        bi.bitCount(),
-        bits,
-        `bitCount(${val}) should be ${bits}`
-      );
-    });
-  });
-
-  it('should correctly count bits for a larger positive integer', function () {
-    // 0xF0F0F0F0 = 11110000111100001111000011110000 (16 bits set)
-    const bi = new node_forge.jsbn.BigInteger('F0F0F0F0', 16);
-    assert.strictEqual(bi.bitCount(), 16);
-  });
-
-  it('should correctly count bits for a negative integer (two\'s complement view)', function () {
-    // Create -5 using a string representation.
-    const bi = new node_forge.jsbn.BigInteger('-5');
-    // For any negative number bitCount should be >= 1 (sign bit contributes).
-    assert.ok(bi.bitCount() >= 1, 'Negative numbers should have at least one set bit');
-  });
-
-  it('should return 0 for BigInteger.ZERO (t = 0, no loop body)', function () {
-    // ZERO is a special constant with t === 0, so the internal loop never runs.
-    const zero = node_forge.jsbn.BigInteger.ZERO;
     assert.strictEqual(zero.bitCount(), 0);
   });
 
-  it('should not throw when called with a null `this` value and return 0', function () {
-    // The implementation uses an arrow function internally, so calling it with
-    // a null context does not throw; it simply returns 0 because there are no digits.
-    const fn = node_forge.jsbn.BigInteger.prototype.bitCount;
-    assert.doesNotThrow(() => {
-      const result = fn.call(null);
-      assert.strictEqual(result, 0, 'Calling bitCount with null should return 0');
-    });
+  it('should return 1 for the integer 1', function () {
+    assert.strictEqual(one.bitCount(), 1);
   });
 
-  it('should count bits for -1 equal to 0 (no digit data stored)', function () {
-    // For -1 the library stores only the sign (-1) and no digit data.
-    // bitCount therefore returns 0 because there are no digit entries to examine.
-    const bi = new node_forge.jsbn.BigInteger('-1');
-    assert.strictEqual(bi.bitCount(), 0);
+  it('should correctly count bits for a small odd number (5)', function () {
+    // 5 = 0b101 → 2 set bits
+    assert.strictEqual(five.bitCount(), 2);
   });
 
-  it('should have at least one set bit for any negative integer', function () {
-    // Negative numbers have the sign bit set; the exact count depends on
-    // the internal representation, but it must be >= 1.
-    const bi = new node_forge.jsbn.BigInteger('-5');
-    assert.ok(bi.bitCount() >= 1, 'Negative numbers should have at least one set bit');
+  it('should correctly count bits for a small even number (15)', function () {
+    // 15 = 0b1111 → 4 set bits
+    assert.strictEqual(fifteen.bitCount(), 4);
   });
+
+  it('should correctly count bits for the maximum 32‑bit unsigned value', function () {
+    // 0xFFFFFFFF has 32 bits set
+    assert.strictEqual(max32.bitCount(), 32);
+  });
+
+  it('should match the count of ones in the binary string representation for a large number', function () {
+    const binaryStr = bigNum.toString(2); // base‑2 string
+    const expected = countOnes(binaryStr);
+    assert.strictEqual(bigNum.bitCount(), expected);
+  });
+
+  it('should be consistent with repeated calls (idempotent)', function () {
+    const first = five.bitCount();
+    const second = five.bitCount();
+    assert.strictEqual(first, second);
+  });
+
+  // Removed the undefined “cases” test – it referenced a variable that does not exist.
 });

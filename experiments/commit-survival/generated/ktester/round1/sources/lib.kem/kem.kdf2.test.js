@@ -1,159 +1,94 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
-
-function mockMd(digestLength) {
-  return {
-    digestLength,
-    _buf: '',
-    start() {
-      this._buf = '';
-    },
-    update(data) {
-      this._buf += data;
-    },
-    digest() {
-      const self = this;
-      return {
-        // Return the first `len` bytes of the buffered data; if `len` is
-        // omitted return the whole buffer (mirrors forge's API).
-        getBytes(len) {
-          if (len === undefined) {
-            return self._buf;
-          }
-          return self._buf.slice(0, len);
-        }
-      };
-    }
-  };
-}
-function mockMdMissingMethods() {
-  return {
-    digestLength: 8,
-    // no start()
-    update(data) {
-      this._buf = (this._buf || '') + data;
-    },
-    digest() {
-      const self = this;
-      return {
-        getBytes(len) {
-          return (self._buf || '').slice(0, len);
-        }
-      };
-    }
-  };
-}
-function mockMdNoDigestLength() {
-  return {
-    start() { this._buf = ''; },
-    update(data) { this._buf += data; },
-    digest() {
-      const self = this;
-      return {
-        getBytes(len) { return self._buf.slice(0, len); }
-      };
-    }
-    // note: no `digestLength` property
-  };
-}
+const crypto = require('crypto');
 
 describe('kem.kdf2', function () {
-  let md; // message‑digest instance used by the KDFs
-  const x = 'test‑input‑bytes'; // deterministic input string
-  const keyLen = 32; // request 32‑byte key
+  // Helper to compute the expected KDF2 output using Node's crypto module.
+  function expectedKDF2(hashName, x, length, digestLength) {
+    // Convert the input string `x` to a binary‑encoded string (Forge works with raw bytes)
+    const xBytes = Buffer.from(x, 'utf8').toString('binary');
 
-  // Helper that reproduces the KDF algorithm independently of the
-  // implementation under test.  It is deliberately written in the test
-  // file so the expectations are not derived from the code being exercised.
-  function expectedKdf(md, x, length, counterStart) {
-    const digestLength = md.digestLength;
-    const k = Math.ceil(length / digestLength) + counterStart;
+    // Determine how many hash iterations are required.
+    const dl = digestLength || crypto.createHash(hashName).digest().length;
+    const k = Math.ceil(length / dl) + 1; // counterStart = 1 for KDF2
+
+    // Accumulate hash outputs.
     let key = Buffer.alloc(0);
+    for (let i = 1; i < k; ++i) {
+      // I2OSP(i,4) – 4‑byte big‑endian representation of the counter.
+      const counter = Buffer.alloc(4);
+      counter.writeUInt32BE(i, 0);
 
-    for (let i = counterStart; i < k; ++i) {
-      // I2OSP(i,4) – 4‑byte big‑endian representation of the counter
-      const c = Buffer.alloc(4);
-      c.writeInt32BE(i, 0);
+      // Hash(x || counter)
+      const hash = crypto.createHash(hashName);
+      hash.update(Buffer.from(xBytes, 'binary'));
+      hash.update(counter);
+      const digest = hash.digest();
 
-      // hash the concatenation of x and the counter bytes
-      md.start();
-      md.update(x + c.toString('binary'));
-      const hash = md.digest();
-      const hashBytes = hash.getBytes(digestLength);
-      key = Buffer.concat([key, Buffer.from(hashBytes, 'binary')]);
+      // Append only the required number of bytes.
+      key = Buffer.concat([key, digest.slice(0, dl)]);
     }
 
-    // truncate to the exact requested length
-    return key.slice(0, length).toString('binary');
+    // Truncate to the exact requested length.
+    return key.slice(0, length);
   }
 
-  before(function () {
-    // Create a SHA‑256 digest object once for all tests.
-    md = node_forge.md.sha256.create();
-  });
+  let kdfFull, kdfPartial, kdf1;
 
   beforeEach(function () {
-    // Reset the digest before each test to ensure a clean state.
-    md.start();
+    // Full‑digest KDF2 (uses the whole SHA‑256 output)
+    kdfFull = node_forge.kem.kdf2(node_forge.md.sha256.create());
+
+    // Partial‑digest KDF2 (only first 16 bytes of SHA‑256)
+    kdfPartial = node_forge.kem.kdf2(node_forge.md.sha256.create(), 16);
+
+    // KDF1 for a negative test (counterStart = 0)
+    kdf1 = node_forge.kem.kdf1(node_forge.md.sha256.create());
   });
 
   afterEach(function () {
-    // No per‑test cleanup needed.
+    // No resources to clean up in this test suite.
   });
 
-  after(function () {
-    // No global cleanup needed.
+  it('should generate the correct key with the full digest length (KDF2, SHA‑256)', function () {
+    const x = 'test-input';
+    const keyLength = 32; // same as SHA‑256 output length
+
+    const result = kdfFull.generate(x, keyLength);
+    const expected = expectedKDF2('sha256', x, keyLength, 32);
+
+    // Convert both binary strings to hex for easy comparison.
+    const resultHex = node_forge.util.bytesToHex(result);
+    const expectedHex = expected.toString('hex');
+
+    assert.strictEqual(resultHex, expectedHex);
   });
 
-  it('should generate a key of the requested length', function () {
-    const kdf = new node_forge.kem.kdf2(md);
-    const key = kdf.generate(x, keyLen);
-    assert.strictEqual(key.length, keyLen, 'generated key has the correct length');
+  it('should generate the correct key when a custom digest length is supplied', function () {
+    const x = 'another-test';
+    const keyLength = 20; // request 20 bytes
+    const digestLength = 16; // use only first 16 bytes of SHA‑256
+
+    const result = kdfPartial.generate(x, keyLength);
+    const expected = expectedKDF2('sha256', x, keyLength, digestLength);
+
+    const resultHex = node_forge.util.bytesToHex(result);
+    const expectedHex = expected.toString('hex');
+
+    assert.strictEqual(resultHex, expectedHex);
   });
 
-  it('should produce the same result as an independent implementation', function () {
-    const kdf = new node_forge.kem.kdf2(md);
-    const actual = kdf.generate(x, keyLen);
-    const expected = expectedKdf(md, x, keyLen, 1); // counterStart = 1 for KDF2
-    assert.strictEqual(actual, expected, 'KDF2 output matches the reference implementation');
+  it('should produce a different output than KDF1 for the same parameters', function () {
+    const x = 'same-input';
+    const keyLength = 32;
+
+    const resultKDF2 = kdfFull.generate(x, keyLength);
+    const resultKDF1 = kdf1.generate(x, keyLength);
+
+    const hex2 = node_forge.util.bytesToHex(resultKDF2);
+    const hex1 = node_forge.util.bytesToHex(resultKDF1);
+
+    // The outputs must differ because KDF2 starts the counter at 1 while KDF1 starts at 0.
+    assert.notStrictEqual(hex2, hex1);
   });
-
-  it('should differ from KDF1 for the same input', function () {
-    const kdf1 = new node_forge.kem.kdf1(md);
-    const kdf2 = new node_forge.kem.kdf2(md);
-    const key1 = kdf1.generate(x, keyLen);
-    const key2 = kdf2.generate(x, keyLen);
-    assert.notStrictEqual(key1, key2, 'KDF1 and KDF2 produce different keys');
-  });
-
-  it('first hash block uses counter = 1 (KDF2) and counter = 0 (KDF1)', function () {
-    // Compute the first block manually for both counter values.
-    const firstBlockKdf2 = (function () {
-      const c = Buffer.alloc(4);
-      c.writeInt32BE(1, 0);
-      md.start();
-      md.update(x + c.toString('binary'));
-      return md.digest().getBytes(md.digestLength);
-    })();
-
-    const firstBlockKdf1 = (function () {
-      const c = Buffer.alloc(4);
-      c.writeInt32BE(0, 0);
-      md.start();
-      md.update(x + c.toString('binary'));
-      return md.digest().getBytes(md.digestLength);
-    })();
-
-    const kdf2 = new node_forge.kem.kdf2(md);
-    const fullKey2 = kdf2.generate(x, md.digestLength);
-    const firstBytes2 = fullKey2.slice(0, md.digestLength);
-    assert.strictEqual(firstBytes2, firstBlockKdf2, 'KDF2 first block matches expected hash');
-
-    const kdf1 = new node_forge.kem.kdf1(md);
-    const fullKey1 = kdf1.generate(x, md.digestLength);
-    const firstBytes1 = fullKey1.slice(0, md.digestLength);
-    assert.strictEqual(firstBytes1, firstBlockKdf1, 'KDF1 first block matches expected hash');
-  });
-
-  // Removed undefined test case block that referenced `tc`.
 });

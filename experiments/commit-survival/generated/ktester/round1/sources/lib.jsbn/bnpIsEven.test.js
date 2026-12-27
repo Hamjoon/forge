@@ -1,56 +1,54 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+const BigInteger = node_forge.jsbn.BigInteger;
+
 describe('jsbn.BigInteger.prototype.isEven', function () {
-  // References that will be reused across the suite
-  let BigInteger;
-  let evenBI;
-  let oddBI;
-
-  // Runs once before the whole suite
+  // No global resources to set up, but keep the hooks for future extensions
   before(function () {
-    // Grab the constructor exported by node-forge
-    BigInteger = node_forge.jsbn.BigInteger;
+    // runs once before all tests
   });
 
-  // Runs before each individual test
   beforeEach(function () {
-    // Create fresh BigInteger instances for deterministic tests
-    // Using decimal strings so the constructor parses them correctly
-    evenBI = new BigInteger('2'); // an even number
-    oddBI  = new BigInteger('3'); // an odd number
+    // runs before each test
   });
 
-  // Runs after each individual test
   afterEach(function () {
-    // Clear instance references – helps the garbage collector
-    evenBI = null;
-    oddBI = null;
+    // runs after each test
   });
 
-  // Runs once after the whole suite
   after(function () {
-    // Clean up the constructor reference
-    BigInteger = null;
+    // runs once after all tests
   });
 
-  it('should return true for a BigInteger whose least‑significant digit is even', function () {
-    // evenBI has t > 0 and data[0] == 2, so (data[0] & 1) === 0
-    assert.strictEqual(evenBI.isEven(), true);
+  it('should return true for a positive even number', function () {
+    const even = new BigInteger('42', 10); // 42 is even
+    assert.strictEqual(even.isEven(), true);
   });
 
-  it('should return false for a BigInteger whose least‑significant digit is odd', function () {
-    // oddBI has data[0] == 3, so (data[0] & 1) !== 0
-    assert.strictEqual(oddBI.isEven(), false);
+  it('should return false for a positive odd number', function () {
+    const odd = new BigInteger('123', 10); // 123 is odd
+    assert.strictEqual(odd.isEven(), false);
   });
 
-  // The original test expected a TypeError, but the current implementation of
-  // `isEven` does not throw when `this` is `null`. Instead it returns a boolean.
-  // We verify that it does not throw and that the returned value is a boolean.
-  it('should not throw and return a boolean when called with a null `this` value', function () {
-    assert.doesNotThrow(() => {
-      const result = BigInteger.prototype.isEven.call(null);
-      assert.strictEqual(typeof result, 'boolean');
-    });
+  it('should return true for zero', function () {
+    const zero = BigInteger.ZERO; // constant zero
+    assert.strictEqual(zero.isEven(), true);
+  });
+
+  it('should return false for a negative odd number', function () {
+    const negOne = BigInteger.ONE.negate(); // -1
+    assert.strictEqual(negOne.isEven(), false);
+  });
+
+  it('should return true for a negative even number', function () {
+    const negTwo = new BigInteger('-2', 10);
+    assert.strictEqual(negTwo.isEven(), true);
+  });
+
+  it('should return true for the JSON‑specified even integer (2)', function () {
+    // Use a string representation to avoid the `fromNumber` path that requires a RNG.
+    const bi = new BigInteger('2', 10);
+    assert.strictEqual(bi.isEven(), true);
   });
 });

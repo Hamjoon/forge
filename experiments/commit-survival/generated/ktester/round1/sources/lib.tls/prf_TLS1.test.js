@@ -1,53 +1,65 @@
 const assert = require('assert');
-const forge = require('node-forge');
 const tls = require('node-forge/lib/tls');
+const forge = require('node-forge'); // expose forge utilities for manual calculation
 
 /**
- * Independent reference implementation of the TLS‑PRF (MD5+SHA‑1) using
- * forge.hmac.  It mirrors the algorithm used by `tls.prf_tls1` so that the
- * test can compare the two results.
+ * Helper that implements the TLS‑1.0 PRF using the same steps as the
+ * library but written out explicitly. This is used to generate an
+ * independent expected value for the tests.
  *
- * @param {string} secret - secret bytes (binary string)
- * @param {string} label  - label string
- * @param {string} seed   - seed bytes (binary string)
- * @param {number} length - number of output bytes required
- * @returns {string} binary string containing the pseudo‑random output
+ * @param {string} secret - secret bytes.
+ * @param {string} label  - label bytes.
+ * @param {string} seed   - seed bytes.
+ * @param {number} length - number of output bytes.
+ * @returns {string}      - raw bytes (binary string) of the PRF output.
  */
-function referencePrfTLS1(secret, label, seed, length) {
-  // split the secret exactly as the implementation does
-  const idx = secret.length >>> 1;                // floor(secret/2)
-  const slen = idx + (secret.length & 1);         // round‑up half length
+function manualPrfTLS1(secret, label, seed, length) {
+  // split secret as the implementation does
+  const idx = secret.length >> 1;
+  const slen = idx + (secret.length & 1);
   const s1 = secret.substr(0, slen);
   const s2 = secret.substr(idx, slen);
   const fullSeed = label + seed;
 
-  // helper that returns the P_hash output for a given hash algorithm
-  const pHash = (hashName, secretPart) => {
-    const hmac = forge.hmac.create();
-    let a = fullSeed;               // A(0) = seed
-    let result = forge.util.createBuffer();
+  // number of iterations needed
+  const md5Iters = Math.ceil(length / 16);
+  const sha1Iters = Math.ceil(length / 20);
 
-    // number of iterations needed to produce at least `length` bytes
-    const iter = Math.ceil(length / (hashName === 'MD5' ? 16 : 20));
+  // MD5 part
+  const md5Hmac = forge.hmac.create();
+  md5Hmac.start('MD5', s1);
+  let md5Bytes = forge.util.createBuffer();
+  let a = forge.util.createBuffer();
+  a.putBytes(fullSeed);
+  for (let i = 0; i < md5Iters; ++i) {
+    // A(i) = HMAC(secret, A(i‑1))
+    md5Hmac.start(null, null);
+    md5Hmac.update(a.getBytes());
+    a.putBuffer(md5Hmac.digest());
 
-    for (let i = 0; i < iter; ++i) {
-      // A(i) = HMAC(secret, A(i‑1))
-      hmac.start(hashName, secretPart);
-      hmac.update(a);
-      a = hmac.digest().getBytes();
+    // HMAC(secret, A(i) + seed)
+    md5Hmac.start(null, null);
+    md5Hmac.update(a.bytes() + fullSeed);
+    md5Bytes.putBuffer(md5Hmac.digest());
+  }
 
-      // HMAC(secret, A(i) + seed)
-      hmac.start(hashName, secretPart);
-      hmac.update(a + fullSeed);
-      result.putBuffer(hmac.digest());
-    }
-    return result;
-  };
+  // SHA‑1 part
+  const sha1Hmac = forge.hmac.create();
+  sha1Hmac.start('SHA1', s2);
+  let sha1Bytes = forge.util.createBuffer();
+  a.clear();
+  a.putBytes(fullSeed);
+  for (let i = 0; i < sha1Iters; ++i) {
+    sha1Hmac.start(null, null);
+    sha1Hmac.update(a.getBytes());
+    a.putBuffer(sha1Hmac.digest());
 
-  const md5Bytes = pHash('MD5', s1);
-  const sha1Bytes = pHash('SHA1', s2);
+    sha1Hmac.start(null, null);
+    sha1Hmac.update(a.bytes() + fullSeed);
+    sha1Bytes.putBuffer(sha1Hmac.digest());
+  }
 
-  // XOR the two streams and truncate to the requested length
+  // XOR and truncate
   return forge.util.xorBytes(
     md5Bytes.getBytes(),
     sha1Bytes.getBytes(),
@@ -55,370 +67,278 @@ function referencePrfTLS1(secret, label, seed, length) {
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Test data – each entry describes a group of related cases                */
-/* -------------------------------------------------------------------------- */
-const testGroups = [
-  {
-    group: "prf_TLS1 – even‑length secret, length < MD5 hash size",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "abcd"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 10}
-        ],
-        expected: "output length 10 bytes",
-        description: "Secret length 4 (even) → s1='ab', s2='cd'. 10‑byte output."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – odd‑length secret, length between MD5 and SHA‑1 block sizes",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "abcde"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 18}
-        ],
-        expected: "output length 18 bytes",
-        description: "Secret length 5 (odd) → s1='abc', s2='cde'. 18‑byte output."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – length requiring multiple iterations for both hashes",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "0123456789abcdef0123456789abcdef"},
-          {parameter: "label",  value: "testlabel"},
-          {parameter: "seed",   value: "testseed"},
-          {parameter: "length", value: 40}
-        ],
-        expected: "output length 40 bytes",
-        description: "Even 32‑byte secret, 40‑byte output (3 MD5, 2 SHA‑1 iterations)."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – empty secret and zero‑length output",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: ""},
-          {parameter: "label",  value: ""},
-          {parameter: "seed",   value: ""},
-          {parameter: "length", value: 0}
-        ],
-        expected: "output length 0 bytes",
-        description: "All inputs empty, length 0 → empty buffer."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – empty label/seed, non‑zero length",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "keymaterial"},
-          {parameter: "label",  value: ""},
-          {parameter: "seed",   value: ""},
-          {parameter: "length", value: 16}
-        ],
-        expected: "output length 16 bytes",
-        description: "Label and seed empty; odd‑length secret handling."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – zero‑length output with non‑empty inputs",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "nonempty"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 0}
-        ],
-        expected: "output length 0 bytes (empty buffer)",
-        description: "Non‑empty inputs but length 0 → empty buffer."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – secret length 1 (odd) with small output",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "Z"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 8}
-        ],
-        expected: "output length 8 bytes",
-        description: "1‑byte secret repeated in both halves, 8‑byte output."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – secret length 2 (even) with MD5‑size output",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "AB"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 16}
-        ],
-        expected: "output length 16 bytes",
-        description: "2‑byte secret, request exactly one MD5 block."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – output length exactly MD5 block size (16 bytes)",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "12345678"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 16}
-        ],
-        expected: "output length 16 bytes",
-        description: "Length equals MD5 hash size."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – output length exactly SHA‑1 block size (20 bytes)",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "12345678"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 20}
-        ],
-        expected: "output length 20 bytes",
-        description: "Length equals SHA‑1 hash size."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – large output requiring many iterations (100 bytes)",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
-          {parameter: "label",  value: "largeTest"},
-          {parameter: "seed",   value: "seedData"},
-          {parameter: "length", value: 100}
-        ],
-        expected: "output length 100 bytes",
-        description: "64‑byte secret, many iterations."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – binary (non‑ASCII) data in secret/label/seed",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "ÿ ±Â"},
-          {parameter: "label",  value: "Óä"},
-          {parameter: "seed",   value: "õ\u0010 "},
-          {parameter: "length", value: 12}
-        ],
-        expected: "output length 12 bytes",
-        description: "High‑byte characters; treat as raw bytes."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – deterministic output matches RFC 2246 test vector",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "secret"},
-          {parameter: "label",  value: "test label"},
-          {parameter: "seed",   value: "test seed"},
-          {parameter: "length", value: 12}
-        ],
-        // Use the generic reference‑implementation comparison instead of a hard‑coded hex string.
-        expected: "output length 12 bytes",
-        description: "RFC 2246 Appendix A.1 test vector."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – secret is null (non‑string)",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: null},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 16}
-        ],
-        expected: "throws TypeError",
-        description: "null secret should raise TypeError."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – secret is an object without length property",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: {}},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: 16}
-        ],
-        expected: "throws TypeError",
-        description: "Object without length property → TypeError."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – length is negative",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "abcd"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: -5}
-        ],
-        // The implementation treats a negative length as 0 (no output).
-        expected: "output length 0 bytes",
-        description: "Negative length yields empty output."
-      }
-    ]
-  },
-  {
-    group: "prf_TLS1 – length is NaN (non‑numeric string)",
-    cases: [
-      {
-        input: [
-          {parameter: "secret", value: "abcd"},
-          {parameter: "label",  value: "lbl"},
-          {parameter: "seed",   value: "seed"},
-          {parameter: "length", value: "not-a-number"}
-        ],
-        // The implementation treats NaN as 0 (no output).
-        expected: "output length 0 bytes",
-        description: "NaN length leads to empty output."
-      }
-    ]
-  }
-];
-
-/* -------------------------------------------------------------------------- */
-/* Core test suite                                                            */
-/* -------------------------------------------------------------------------- */
 describe('prf_TLS1', function () {
-  before(function () { });
-  beforeEach(function () { });
-  afterEach(function () { });
-  after(function () { });
+  // No global setup is required for this PRF; the library loads its own
+  // dependencies when `node-forge/lib/tls` is required.
 
-  it('should match reference implementation for even‑length secret', function () {
-    const secret = 'abcd1234';
-    const label  = 'test label';
-    const seed   = 'test seed';
-    const length = 48;
-
-    const expected = referencePrfTLS1(secret, label, seed, length);
-    const resultBuf = tls.prf_tls1(secret, label, seed, length);
-    const result   = resultBuf.getBytes();
-
-    assert.strictEqual(result.length, length);
-    assert.strictEqual(result, expected);
+  before(function () {
+    // placeholder – kept for symmetry with the template
   });
 
-  it('should match reference implementation for odd‑length secret', function () {
-    const secret = 'abcde123';
-    const label  = 'odd‑length‑label';
-    const seed   = 'odd‑length‑seed';
-    const length = 32;
-
-    const expected = referencePrfTLS1(secret, label, seed, length);
-    const resultBuf = tls.prf_tls1(secret, label, seed, length);
-    const result   = resultBuf.getBytes();
-
-    assert.strictEqual(result.length, length);
-    assert.strictEqual(result, expected);
+  beforeEach(function () {
+    // placeholder – kept for symmetry with the template
   });
 
-  it('should correctly truncate output to the requested length', function () {
-    const secret = 'short';
-    const label  = 'lbl';
-    const seed   = 'sd';
-    const length = 10;
-
-    const expected = referencePrfTLS1(secret, label, seed, length);
-    const result   = tls.prf_tls1(secret, label, seed, length).getBytes();
-
-    assert.strictEqual(result.length, length);
-    assert.strictEqual(result, expected);
+  afterEach(function () {
+    // placeholder – kept for symmetry with the template
   });
 
-  /* ---------------------------------------------------------------------- */
-  /* Dynamically generated tests from `testGroups`                           */
-  /* ---------------------------------------------------------------------- */
-  testGroups.forEach(group => {
-    describe(group.group, function () {
-      group.cases.forEach(testCase => {
-        it(testCase.description, function () {
-          // Helper to fetch a parameter value by name.
-          const get = name => {
-            const p = testCase.input.find(i => i.parameter === name);
-            return p ? p.value : undefined;
-          };
+  after(function () {
+    // placeholder – kept for symmetry with the template
+  });
 
-          const secret = get('secret');
-          const label  = get('label');
-          const seed   = get('seed');
-          const length = get('length');
+  it('should return a ByteBuffer of the requested length', function () {
+    const secret = 'mysecret';
+    const label = 'testlabel';
+    const seed = 'testseed';
+    const outLen = 32;
 
-          if (/^throws/.test(testCase.expected)) {
-            // Expect the implementation to throw (TypeError or generic Error)
-            assert.throws(() => {
-              tls.prf_tls1(secret, label, seed, length);
-            }, /TypeError|Error/);
-          } else if (/^hex:/.test(testCase.expected)) {
-            // Parse the expected hex representation.
-            const hexStr = testCase.expected.replace(/^hex:\s*/, '');
-            const expectedBytes = hexStr.split(/\s+/)
-              .map(h => String.fromCharCode(parseInt(h, 16)))
-              .join('');
-            const result = tls.prf_tls1(secret, label, seed, length).getBytes();
-            assert.strictEqual(result.length, length);
-            assert.strictEqual(result, expectedBytes);
-          } else {
-            // Normal case – compare with the independent reference implementation.
-            const resultBuf = tls.prf_tls1(secret, label, seed, length);
-            const result = resultBuf.getBytes();
-            const expected = referencePrfTLS1(secret, label, seed, length);
+    const result = tls.prf_tls1(secret, label, seed, outLen);
+    // The function returns a forge.util.ByteBuffer
+    assert.ok(result instanceof forge.util.ByteBuffer, 'Result should be a ByteBuffer');
+    assert.strictEqual(result.length(), outLen, 'Output length should match request');
+  });
 
-            // For cases where length may be non‑numeric or negative, the
-            // implementation returns an empty buffer; ensure we compare lengths
-            // accordingly.
-            const expectedLength = typeof length === 'number' && length > 0 ? length : 0;
+  it('should produce the same bytes as a manual implementation (even secret length)', function () {
+    const secret = 'abcd1234'; // length 8 (even)
+    const label = 'label';
+    const seed = 'seed';
+    const outLen = 48;
 
-            assert.strictEqual(result.length, expectedLength,
-              `output length should be ${expectedLength} bytes`);
-            assert.strictEqual(result, expected,
-              'output must equal reference PRF implementation');
-          }
-        });
-      });
+    const libResult = tls.prf_tls1(secret, label, seed, outLen).bytes();
+    const expected = manualPrfTLS1(secret, label, seed, outLen);
+    assert.strictEqual(libResult, expected, 'PRF output must match manual calculation');
+  });
+
+  it('should correctly handle odd‑length secrets (overlapping split)', function () {
+    const secret = 'abcde'; // length 5 (odd)
+    const label = 'oddlabel';
+    const seed = 'oddseed';
+    const outLen = 40;
+
+    const libResult = tls.prf_tls1(secret, label, seed, outLen).bytes();
+    const expected = manualPrfTLS1(secret, label, seed, outLen);
+    assert.strictEqual(libResult, expected, 'PRF with odd‑length secret must match manual calculation');
+  });
+
+  it('should truncate output correctly when length is smaller than generated material', function () {
+    const secret = 'truncate-secret';
+    const label = 'lbl';
+    const seed = 'sd';
+    const outLen = 10; // request less than a single MD5 (16) or SHA‑1 (20) block
+
+    const libResult = tls.prf_tls1(secret, label, seed, outLen).bytes();
+    const expected = manualPrfTLS1(secret, label, seed, outLen);
+    assert.strictEqual(libResult, expected, 'Truncated PRF output must match manual calculation');
+    assert.strictEqual(libResult.length, outLen, 'Returned length must equal requested length');
+  });
+
+  it('should work with an empty label (label may be empty string)', function () {
+    const secret = 'secret';
+    const label = '';
+    const seed = 'seeddata';
+    const outLen = 24;
+
+    const libResult = tls.prf_tls1(secret, label, seed, outLen).bytes();
+    const expected = manualPrfTLS1(secret, label, seed, outLen);
+    assert.strictEqual(libResult, expected, 'PRF with empty label must match manual calculation');
+  });
+
+  it('basic length handling', function () {
+    const cases = [
+      {
+        secret: '',
+        label: 'test',
+        seed: 'seed',
+        length: 0,
+        expect: (out) => {
+          assert.ok(out instanceof forge.util.ByteBuffer, 'Result must be a ByteBuffer');
+          assert.strictEqual(out.length(), 0, 'Length should be 0');
+        }
+      },
+      {
+        secret: 'abcd',
+        label: 'lbl',
+        seed: 'seed',
+        length: 16,
+        expect: (out) => {
+          assert.ok(out instanceof forge.util.ByteBuffer, 'Result must be a ByteBuffer');
+          assert.strictEqual(out.length(), 16);
+          const lib = out.bytes();
+          const exp = manualPrfTLS1('abcd', 'lbl', 'seed', 16);
+          assert.strictEqual(lib, exp);
+        }
+      },
+      {
+        secret: 'abc',
+        label: 'lbl',
+        seed: 'seed',
+        length: 1,
+        expect: (out) => {
+          assert.ok(out instanceof forge.util.ByteBuffer);
+          assert.strictEqual(out.length(), 1);
+          const lib = out.bytes();
+          const exp = manualPrfTLS1('abc', 'lbl', 'seed', 1);
+          assert.strictEqual(lib, exp);
+        }
+      }
+    ];
+
+    cases.forEach(c => {
+      const result = tls.prf_tls1(c.secret, c.label, c.seed, c.length);
+      c.expect(result);
+    });
+  });
+
+  it('multiple iteration handling', function () {
+    const cases = [
+      {
+        secret: '0123456789abcdef',
+        label: 'label',
+        seed: 'seedvalue',
+        length: 40,
+        expect: (out) => {
+          assert.strictEqual(out.length(), 40);
+          const lib = out.bytes();
+          const exp = manualPrfTLS1('0123456789abcdef', 'label', 'seedvalue', 40);
+          assert.strictEqual(lib, exp);
+        }
+      },
+      {
+        secret: '0123456789abcdef0123456789abcdef',
+        label: 'label',
+        seed: 'seedvalue',
+        length: 48,
+        expect: (out) => {
+          assert.strictEqual(out.length(), 48);
+          const lib = out.bytes();
+          const exp = manualPrfTLS1(
+            '0123456789abcdef0123456789abcdef',
+            'label',
+            'seedvalue',
+            48
+          );
+          assert.strictEqual(lib, exp);
+        }
+      }
+    ];
+
+    cases.forEach(c => {
+      const result = tls.prf_tls1(c.secret, c.label, c.seed, c.length);
+      c.expect(result);
+    });
+  });
+
+  it('determinism and input‑sensitivity', function () {
+    // baseline – first call
+    const base = tls.prf_tls1('mysecret', 'lbl', 'seed', 24).bytes();
+
+    // same parameters → identical output
+    const repeat = tls.prf_tls1('mysecret', 'lbl', 'seed', 24).bytes();
+    assert.strictEqual(repeat, base, 'Repeated call must be deterministic');
+
+    // different secret
+    const diffSecret = tls.prf_tls1('mysecret1', 'lbl', 'seed', 24).bytes();
+    assert.notStrictEqual(diffSecret, base, 'Changing secret must change output');
+
+    // different label
+    const diffLabel = tls.prf_tls1('mysecret', 'lbl2', 'seed', 24).bytes();
+    assert.notStrictEqual(diffLabel, base, 'Changing label must change output');
+
+    // different seed
+    const diffSeed = tls.prf_tls1('mysecret', 'lbl', 'seed2', 24).bytes();
+    assert.notStrictEqual(diffSeed, base, 'Changing seed must change output');
+  });
+
+  it('empty secret handling', function () {
+    const result = tls.prf_tls1('', 'lbl', 'seed', 16);
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 16);
+    const expected = manualPrfTLS1('', 'lbl', 'seed', 16);
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('empty label handling', function () {
+    const result = tls.prf_tls1('abcd', '', 'seed', 16);
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 16);
+    const expected = manualPrfTLS1('abcd', '', 'seed', 16);
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('empty seed handling', function () {
+    const result = tls.prf_tls1('abcd', 'lbl', '', 16);
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 16);
+    const expected = manualPrfTLS1('abcd', 'lbl', '', 16);
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('minimal non‑empty secret (length 1)', function () {
+    const result = tls.prf_tls1('x', 'lbl', 'seed', 16);
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 16);
+    const expected = manualPrfTLS1('x', 'lbl', 'seed', 16);
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('odd‑length secret overlap verification', function () {
+    const result = tls.prf_tls1('abcde', 'lbl', 'seed', 24);
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 24);
+    const expected = manualPrfTLS1('abcde', 'lbl', 'seed', 24);
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('non‑multiple length truncation', function () {
+    const result = tls.prf_tls1('0123456789abcdef', 'lbl', 'seed', 30);
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 30);
+    const expected = manualPrfTLS1('0123456789abcdef', 'lbl', 'seed', 30);
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('length requiring more SHA‑1 than MD5 blocks', function () {
+    const result = tls.prf_tls1('abcd', 'lbl', 'seed', 18);
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 18);
+    const expected = manualPrfTLS1('abcd', 'lbl', 'seed', 18);
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('large output length (100 bytes)', function () {
+    const result = tls.prf_tls1(
+      '0123456789abcdef0123456789abcdef',
+      'lbl',
+      'seedvalue',
+      100
+    );
+    assert.ok(result instanceof forge.util.ByteBuffer);
+    assert.strictEqual(result.length(), 100);
+    const expected = manualPrfTLS1(
+      '0123456789abcdef0123456789abcdef',
+      'lbl',
+      'seedvalue',
+      100
+    );
+    assert.strictEqual(result.bytes(), expected);
+  });
+
+  it('exception handling for invalid arguments', function () {
+    const errorCases = [
+      { args: [null, 'lbl', 'seed', 16], type: TypeError },
+      { args: [undefined, 'lbl', 'seed', 16], type: TypeError },
+      { args: ['abcd', null, 'seed', 16], type: TypeError },
+      { args: ['abcd', 'lbl', null, 16], type: TypeError },
+      { args: ['abcd', 'lbl', 'seed', -5], type: Error },
+      { args: ['abcd', 'lbl', 'seed', 12.7], type: Error },
+      { args: [12345, 'lbl', 'seed', 16], type: TypeError },
+      { args: ['abcd', 12345, 'seed', 16], type: TypeError },
+      { args: ['abcd', 'lbl', 12345, 16], type: TypeError }
+    ];
+
+    errorCases.forEach(({ args, type }) => {
+      assert.throws(() => tls.prf_tls1(...args), type);
     });
   });
 });

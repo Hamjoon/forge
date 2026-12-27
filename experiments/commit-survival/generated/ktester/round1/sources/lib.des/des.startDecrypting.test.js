@@ -1,86 +1,124 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+// Helper to create a ByteBuffer from a hex string.
+function hexBuffer(hex) {
+  return node_forge.util.createBuffer(node_forge.util.hexToBytes(hex));
+}
+
 describe('des.startDecrypting', function () {
-  // shared variables for the whole suite
-  let keyBytes, ivBytes, plainText;
+  // shared variables
+  let key, iv, plaintext;
 
   before(function () {
-    // a 64‑bit (8‑byte) DES key – any value works for the test
-    keyBytes = node_forge.util.createBuffer('01234567', 'utf8'); // 8 bytes
-    // 8‑byte IV for CBC mode
-    ivBytes = node_forge.util.createBuffer('12345678', 'utf8');
-    // sample plaintext (multiple of 8 bytes for simplicity)
-    plainText = 'The quick brown fox jumps over the lazy dog.';
-    // ensure the plaintext length is a multiple of 8 (DES block size)
-    const pad = 8 - (plainText.length % 8);
-    plainText += ' '.repeat(pad);
+    // 8‑byte (64‑bit) key for single‑DES (hex string → bytes)
+    key = hexBuffer('0123456789ABCDEF');
+    // sample data (multiple of block size, 16 bytes)
+    plaintext = 'HelloWorld123456';
   });
 
-  // Helper to get fresh buffers for each test (forge buffers are mutable)
-  function freshKey() {
-    // .bytes() returns the underlying data without consuming the original buffer
-    return node_forge.util.createBuffer(keyBytes.bytes());
-  }
-  function freshIv() {
-    return node_forge.util.createBuffer(ivBytes.bytes());
-  }
-  function freshPlain() {
-    return node_forge.util.createBuffer(plainText, 'utf8');
-  }
-
-  it('should decrypt data encrypted with startEncrypting (CBC mode)', function () {
-    // ---- encrypt ---------------------------------------------------------
-    const encryptCipher = node_forge.des.startEncrypting(freshKey(), freshIv());
-    encryptCipher.update(freshPlain());
-    const finishedEnc = encryptCipher.finish();
-    assert.strictEqual(finishedEnc, true, 'encryption should finish successfully');
+  it('should correctly decrypt data encrypted with startEncrypting (CBC mode)', function () {
+    // ----- encrypt -----
+    const encryptIv = hexBuffer('1234567890ABCDEF'); // fresh IV for encryption
+    const encryptCipher = node_forge.des.startEncrypting(key, encryptIv);
+    encryptCipher.update(node_forge.util.createBuffer(plaintext));
+    const okEnc = encryptCipher.finish();
+    assert.ok(okEnc, 'encryption should finish successfully');
 
     const encryptedBytes = encryptCipher.output.getBytes();
 
-    // ---- decrypt ---------------------------------------------------------
-    const decryptCipher = node_forge.des.startDecrypting(freshKey(), freshIv());
+    // ----- decrypt -----
+    const decryptIv = hexBuffer('1234567890ABCDEF'); // fresh IV for decryption
+    const decryptCipher = node_forge.des.startDecrypting(key, decryptIv);
     decryptCipher.update(node_forge.util.createBuffer(encryptedBytes));
-    const finishedDec = decryptCipher.finish();
-    assert.strictEqual(finishedDec, true, 'decryption should finish successfully');
+    const okDec = decryptCipher.finish();
+    assert.ok(okDec, 'decryption should finish successfully');
 
     const decrypted = decryptCipher.output.getBytes();
-    // compare the original plaintext (including padding) with the decrypted text
-    assert.strictEqual(decrypted, plainText, 'decrypted text must match original plaintext');
+
+    // ----- verify -----
+    assert.strictEqual(decrypted, plaintext, 'decrypted text must match original plaintext');
   });
 
-  it('should default to ECB mode when iv is null', function () {
-    // ECB does not use an IV, so we pass null
-    const encryptCipher = node_forge.des.startEncrypting(freshKey(), null);
-    encryptCipher.update(freshPlain());
-    encryptCipher.finish();
+  it('should correctly decrypt data encrypted with startEncrypting (ECB mode)', function () {
+    // ECB uses no IV – pass null
+    const encryptCipher = node_forge.des.startEncrypting(key, null, null, 'ECB');
+    encryptCipher.update(node_forge.util.createBuffer(plaintext));
+    const okEnc = encryptCipher.finish();
+    assert.ok(okEnc, 'encryption should finish successfully');
 
     const encryptedBytes = encryptCipher.output.getBytes();
 
-    const decryptCipher = node_forge.des.startDecrypting(freshKey(), null);
+    const decryptCipher = node_forge.des.startDecrypting(key, null, null, 'ECB');
     decryptCipher.update(node_forge.util.createBuffer(encryptedBytes));
-    decryptCipher.finish();
+    const okDec = decryptCipher.finish();
+    assert.ok(okDec, 'decryption should finish successfully');
 
     const decrypted = decryptCipher.output.getBytes();
-    assert.strictEqual(decrypted, plainText, 'ECB decryption must recover original plaintext');
+
+    assert.strictEqual(decrypted, plaintext, 'decrypted text must match original plaintext');
   });
 
-  it('should write output to a provided buffer', function () {
-    // Prepare an explicit output buffer for decryption
-    const outputBuf = node_forge.util.createBuffer();
-
-    const encryptCipher = node_forge.des.startEncrypting(freshKey(), freshIv());
-    encryptCipher.update(freshPlain());
+  it('should expose an output buffer when a custom output buffer is supplied', function () {
+    // Provide our own output buffer for decryption
+    const customOut = node_forge.util.createBuffer();
+    const ivForTest = hexBuffer('1234567890ABCDEF'); // fresh IV for decryption
+    const decryptCipher = node_forge.des.startDecrypting(key, ivForTest, customOut);
+    // encrypt something first
+    const encryptIv = hexBuffer('1234567890ABCDEF'); // fresh IV for encryption
+    const encryptCipher = node_forge.des.startEncrypting(key, encryptIv);
+    encryptCipher.update(node_forge.util.createBuffer(plaintext));
     encryptCipher.finish();
-    const encryptedBytes = encryptCipher.output.getBytes();
 
-    // Pass the output buffer as the third argument
-    const decryptCipher = node_forge.des.startDecrypting(freshKey(), freshIv(), outputBuf);
-    decryptCipher.update(node_forge.util.createBuffer(encryptedBytes));
+    // feed encrypted data into the decryptor
+    decryptCipher.update(node_forge.util.createBuffer(encryptCipher.output.getBytes()));
     decryptCipher.finish();
 
-    // The output buffer should now contain the plaintext
-    const decrypted = outputBuf.getBytes();
-    assert.strictEqual(decrypted, plainText, 'provided output buffer must contain decrypted data');
+    // the custom output buffer should now contain the plaintext
+    assert.strictEqual(customOut.getBytes(), plaintext, 'custom output buffer should contain decrypted data');
+  });
+
+  it('When an explicit output ByteBuffer is supplied, it must be forwarded via options.output', function () {
+    const captured = {};
+
+    // Stub the underlying cipher factory to capture arguments.
+    node_forge.cipher.createDecipher = function (algorithm, key) {
+      captured.algorithm = algorithm;
+      captured.key = key;
+      return {
+        start: function (options) {
+          captured.iv = options.iv;
+          captured.output = options.output;
+        }
+      };
+    };
+
+    const keyBuf = hexBuffer('0123456789ABCDEF');
+    const iv = null;
+    const customOut = hexBuffer('DEADBEEF'); // explicit output buffer
+
+    // No explicit mode argument – startDecrypting should default to ECB when iv is null.
+    node_forge.des.startDecrypting(keyBuf, iv, customOut);
+
+    // Verify that the algorithm defaults to ECB.
+    assert.strictEqual(
+      captured.algorithm,
+      'DES-ECB',
+      'algorithm should be DES-ECB when iv is null and mode omitted'
+    );
+
+    // IV should be null.
+    assert.strictEqual(captured.iv, null, 'IV should be null');
+
+    // Output buffer should be the exact instance we passed.
+    assert.strictEqual(
+      captured.output,
+      customOut,
+      'output option should be the custom ByteBuffer supplied'
+    );
+
+    // Additionally, ensure the contents of the buffer are unchanged.
+    const outHex = node_forge.util.bytesToHex(captured.output.getBytes());
+    assert.strictEqual(outHex, 'DEADBEEF', 'custom output buffer contents should match');
   });
 });

@@ -1,423 +1,406 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+const fs = require('fs');
+const path = require('path');
+const Module = require('module');
+
 /**
- * Helper that creates a logger which records the arguments it receives
- * into the supplied `captured` array.
+ * Load a fresh copy of the `node-forge/lib/log` module in an isolated sandbox.
+ * This uses Node's internal `Module` constructor so that the module's own
+ * `require` resolves relative to its file location (avoiding the "./forge"
+ * resolution error that occurs with a plain `vm.runInNewContext`).
  */
-function makeCaptureLogger(captured) {
-  return node_forge.log.makeLogger(function () {
-    captured.push(Array.from(arguments));
-  });
+function loadFreshLog() {
+  const logPath = require.resolve('node-forge/lib/log');
+
+  // Create a new module instance with the correct filename and paths.
+  const freshModule = new Module(logPath, module);
+  freshModule.filename = logPath;
+  freshModule.paths = Module._nodeModulePaths(path.dirname(logPath));
+
+  // Load the file – this populates `freshModule.exports`.
+  freshModule.load(logPath);
+  return freshModule.exports; // the `forge.log` object
 }
 
-// Global containers for the multi‑logger tests
-let capturedLow = [];
-let capturedMid = [];
-let capturedHigh = [];
+/**
+ * Helper that silences the built‑in console logger so it does not interfere
+ * with our custom capture array.
+ */
+function silenceConsoleLogger(log) {
+  if (log.consoleLogger) {
+    // set the logger's level to the lowest possible so it never matches
+    log.setLevel(log.consoleLogger, 'none');
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Global fixtures for the `node_forge.log` instance used by the first set   */
+/*  of tests.                                                                */
+/* -------------------------------------------------------------------------- */
+
+let captured;          // stores messages received by the custom logger
+let testLogger;        // the logger we register for each test
+
+before(function () {
+  // No global setup required for the library
+});
+
+beforeEach(function () {
+  // reset capture array
+  captured = [];
+
+  // create a logger whose function records the *last* argument (the message)
+  // This works for both the normal two‑argument call (logger, message) and
+  // the NO_LEVEL_CHECK one‑argument call (message only).
+  testLogger = node_forge.log.makeLogger(function () {
+    const message = arguments[arguments.length - 1];
+    captured.push(message);
+  });
+
+  // make sure the logger is enabled for all levels by default
+  node_forge.log.setLevel(testLogger, 'debug');
+
+  // silence the built‑in console logger to avoid duplicate captures
+  silenceConsoleLogger(node_forge.log);
+
+  // register the logger with the library
+  node_forge.log.addLogger(testLogger);
+});
+
+afterEach(function () {
+  // The library does not expose a way to remove a logger.
+  // Because each test creates its own logger and only inspects the
+  // messages it receives, we can safely leave the logger in the internal
+  // list – it will not interfere with subsequent tests.
+  captured = null;
+  testLogger = null;
+});
+
+after(function () {
+  // No global teardown required
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Tests that use the shared `node_forge.log` instance                         */
+/* -------------------------------------------------------------------------- */
 
 describe('log.logMessage', function () {
-  // Holds messages received by our custom logger (used by most tests)
-  let captured = [];
-  // Reference to the custom logger we add in each test
-  let testLogger = null;
-
-  before(function () {
-    // Ensure the built‑in console logger does not interfere with our expectations.
-    // Some versions of node‑forge expose a consoleLogger that may be undefined.
-    if (node_forge.log.consoleLogger) {
-      node_forge.log.setLevel(node_forge.log.consoleLogger, 'none');
-    } else {
-      // Provide a harmless no‑op console logger so logMessage never tries to call
-      // undefined.apply(...)
-      node_forge.log.consoleLogger = node_forge.log.makeLogger(() => {});
-      node_forge.log.setLevel(node_forge.log.consoleLogger, 'none');
-    }
-
-    // -----------------------------------------------------------------
-    // Set up the three “permanent” loggers used by the later tests.
-    // -----------------------------------------------------------------
-    // low – level 'none' (receives only messages with level 'none')
-    const loggerLow = node_forge.log.makeLogger((logger, message) => {
-      capturedLow.push(message);
-    });
-    node_forge.log.setLevel(loggerLow, 'none');
-    node_forge.log.addLogger(loggerLow);
-
-    // mid – level 'warning' (receives error, warning, none, etc.)
-    const loggerMid = node_forge.log.makeLogger((logger, message) => {
-      capturedMid.push(message);
-    });
-    node_forge.log.setLevel(loggerMid, 'warning');
-    node_forge.log.addLogger(loggerMid);
-
-    // high – level 'max' (receives everything)
-    const loggerHigh = node_forge.log.makeLogger((logger, message) => {
-      capturedHigh.push(message);
-    });
-    node_forge.log.setLevel(loggerHigh, 'max');
-    node_forge.log.addLogger(loggerHigh);
-  });
-
-  beforeEach(function () {
-    // Reset captured messages for the primary test logger
-    captured = [];
-
-    // Create a logger that simply pushes the received message into `captured`
-    testLogger = node_forge.log.makeLogger((logger, message) => {
-      captured.push(message);
-    });
-
-    // Give it the most permissive level so it will receive any message
-    node_forge.log.setLevel(testLogger, 'debug');
-
-    // Register the logger with the logging system
-    node_forge.log.addLogger(testLogger);
-
-    // Reset the multi‑logger capture arrays so each test starts clean
-    capturedLow = [];
-    capturedMid = [];
-    capturedHigh = [];
-  });
-
-  afterEach(function () {
-    // Disable the test logger for the next test to avoid cross‑test leakage
-    if (testLogger) {
-      node_forge.log.setLevel(testLogger, 'none');
-    }
-    captured = [];
-  });
-
-  after(function () {
-    // Restore the console logger to a harmless state (already set to 'none' in before)
-    if (node_forge.log.consoleLogger) {
-      node_forge.log.setLevel(node_forge.log.consoleLogger, 'none');
-    }
-  });
-
-  it('should dispatch a message to a logger whose level permits it', function () {
+  it('should not dispatch a message when logger level is lower than message level', function () {
     const msg = {
-      level: 'error',
-      category: 'unit-test',
-      message: 'Something went wrong',
-      arguments: ['extra', 42]
-    };
-
-    // Directly invoke the function under test
-    node_forge.log.logMessage(msg);
-
-    // Our logger should have received exactly one message
-    assert.strictEqual(captured.length, 1);
-    // The received message should be the same object (by reference)
-    assert.strictEqual(captured[0], msg);
-  });
-
-  it('should NOT dispatch a message to a logger whose level is too low', function () {
-    // Lower the test logger's level so that it will ignore 'debug' messages
-    node_forge.log.setLevel(testLogger, 'warning');
-
-    const msg = {
-      level: 'debug',
-      category: 'unit-test',
-      message: 'Debug info',
+      level: 'verbose',
+      category: 'test',
+      message: 'this should be filtered',
       arguments: []
     };
 
     node_forge.log.logMessage(msg);
-
-    // The logger should not have been called
     assert.strictEqual(captured.length, 0);
   });
 
-  it('should dispatch a message when logger has NO_LEVEL_CHECK flag', function () {
-    // Disable the primary test logger so it does not also receive the message
-    node_forge.log.setLevel(testLogger, 'none');
-
-    // Create a logger that has the NO_LEVEL_CHECK flag set.
-    // The logger may be called with either (logger, message) or just (message).
-    const flagLogger = node_forge.log.makeLogger(function () {
-      // Normal logger receives (logger, message); NO_LEVEL_CHECK logger receives (message)
-      // In either case we want to capture the *message* argument.
-      const msgArg = arguments.length === 1 ? arguments[0] : arguments[1];
-      captured.push(msgArg);
-    });
-    // Set its level to the lowest possible so a normal check would block it
-    node_forge.log.setLevel(flagLogger, 'none');
-    // Apply the flag
-    flagLogger.flags |= node_forge.log.NO_LEVEL_CHECK;
-    node_forge.log.addLogger(flagLogger);
-
-    const msg = {
-      level: 'debug',
-      category: 'unit-test',
-      message: 'Forced through',
-      arguments: []
-    };
-
-    node_forge.log.logMessage(msg);
-
-    // Even though the logger's level is 'none', the flag forces the call
-    assert.strictEqual(captured.length, 1);
-    assert.strictEqual(captured[0], msg);
-  });
-
-  it('should do nothing when no loggers are registered', function () {
+  it('should dispatch a message when logger level permits it', function () {
     const msg = {
       level: 'info',
       category: 'test',
-      message: 'no logger',
-      arguments: []
+      message: 'info message',
+      arguments: ['arg1', 42]
     };
-    // Silence all known loggers for this isolated test
-    node_forge.log.setLevel(testLogger, 'none');
-    node_forge.log.setLevel(node_forge.log.consoleLogger, 'none');
 
-    // Direct call – there are no active loggers added in this test
     node_forge.log.logMessage(msg);
-    // No exception means pass
-    assert.ok(true);
-  });
-
-  it('should dispatch to a logger whose level permits the message', function () {
-    const captured = [];
-    const loggerA = makeCaptureLogger(captured);
-    node_forge.log.setLevel(loggerA, 'info'); // level index 3
-    node_forge.log.addLogger(loggerA);
-
-    const msg = {
-      level: 'warning', // index 2 <= 3
-      category: 'test',
-      message: 'should log',
-      arguments: []
-    };
-    node_forge.log.logMessage(msg);
-
     assert.strictEqual(captured.length, 1);
-    // loggerA receives (logger, message)
-    assert.strictEqual(captured[0].length, 2);
-    assert.strictEqual(captured[0][1], msg);
+    const received = captured[0];
+    assert.strictEqual(received.level, 'info');
+    assert.strictEqual(received.category, 'test');
+    assert.strictEqual(received.message, 'info message');
+    assert.deepStrictEqual(received.arguments, ['arg1', 42]);
   });
 
-  it('should NOT dispatch to a logger whose level is too low', function () {
-    const captured = [];
-    const loggerA = makeCaptureLogger(captured);
-    node_forge.log.setLevel(loggerA, 'info'); // index 3
-    node_forge.log.addLogger(loggerA);
-
-    const msg = {
-      level: 'debug', // index 4 > 3
-      category: 'test',
-      message: 'should NOT log',
-      arguments: []
-    };
-    node_forge.log.logMessage(msg);
-    assert.strictEqual(captured.length, 0);
-  });
-
-  it('should dispatch when logger has NO_LEVEL_CHECK flag set', function () {
-    const captured = [];
-    const loggerB = makeCaptureLogger(captured);
-    node_forge.log.setLevel(loggerB, 'none'); // lowest level
-    loggerB.flags |= node_forge.log.NO_LEVEL_CHECK; // force call
-    node_forge.log.addLogger(loggerB);
-
-    const msg = {
-      level: 'debug',
-      category: 'test',
-      message: 'Forced through',
-      arguments: []
-    };
-    node_forge.log.logMessage(msg);
-
-    assert.strictEqual(captured.length, 1);
-    // With NO_LEVEL_CHECK the logger receives only the message argument
-    assert.strictEqual(captured[0].length, 1);
-    assert.strictEqual(captured[0][0], msg);
-  });
-
-  it('should call both a normal logger and a NO_LEVEL_CHECK logger', function () {
-    const captured = [];
-
-    // loggerA: normal, level 'max' (most permissive)
-    const loggerA = makeCaptureLogger(captured);
-    node_forge.log.setLevel(loggerA, 'max');
-    node_forge.log.addLogger(loggerA);
-
-    // loggerB: NO_LEVEL_CHECK, level irrelevant
-    const loggerB = makeCaptureLogger(captured);
-    node_forge.log.setLevel(loggerB, 'none');
-    loggerB.flags |= node_forge.log.NO_LEVEL_CHECK;
-    node_forge.log.addLogger(loggerB);
+  it('should dispatch a message regardless of level when NO_LEVEL_CHECK flag is set', function () {
+    testLogger.flags |= node_forge.log.NO_LEVEL_CHECK;
 
     const msg = {
       level: 'verbose',
       category: 'test',
-      message: 'mixed loggers',
+      message: 'forced through',
       arguments: []
     };
-    node_forge.log.logMessage(msg);
 
-    // Expect two calls, first from loggerA (2 args), then loggerB (1 arg)
-    assert.strictEqual(captured.length, 2);
-    // loggerA call
-    assert.strictEqual(captured[0].length, 2);
-    assert.strictEqual(captured[0][1], msg);
-    // loggerB call
-    assert.strictEqual(captured[1].length, 1);
-    assert.strictEqual(captured[1][0], msg);
+    node_forge.log.logMessage(msg);
+    assert.strictEqual(captured.length, 1);
+    assert.strictEqual(captured[0].level, 'verbose');
   });
 
-  it('should dispatch error level to warning and max loggers only', function () {
-    const msg = {
-      level: 'error',
-      category: 'multi',
-      message: 'error should reach loggerLow and loggerHigh',
-      arguments: []
-    };
-    node_forge.log.logMessage(msg);
-
-    // loggerLow (level 'none') should NOT be called
-    assert.strictEqual(capturedLow.length, 0);
-    // loggerMid (warning) should be called
-    assert.strictEqual(capturedMid.length, 1);
-    assert.strictEqual(capturedMid[0], msg);
-    // loggerHigh (max) should be called
-    assert.strictEqual(capturedHigh.length, 1);
-    assert.strictEqual(capturedHigh[0], msg);
-  });
-
-  it('should dispatch verbose level only to max logger', function () {
-    const msg = {
-      level: 'verbose',
-      category: 'multi',
-      message: 'verbose reaches only max logger',
-      arguments: []
-    };
-    node_forge.log.logMessage(msg);
-
-    assert.strictEqual(capturedLow.length, 0);
-    assert.strictEqual(capturedMid.length, 0);
-    assert.strictEqual(capturedHigh.length, 1);
-    assert.strictEqual(capturedHigh[0], msg);
-  });
-
-  it('should dispatch none level to all normal loggers', function () {
-    const msg = {
-      level: 'none',
-      category: 'multi',
-      message: 'none level message should be logged by all normal loggers',
-      arguments: []
-    };
-    node_forge.log.logMessage(msg);
-
-    assert.strictEqual(capturedLow.length, 1);
-    assert.strictEqual(capturedMid.length, 1);
-    assert.strictEqual(capturedHigh.length, 1);
-    assert.strictEqual(capturedLow[0], msg);
-    assert.strictEqual(capturedMid[0], msg);
-    assert.strictEqual(capturedHigh[0], msg);
-  });
-
-  it('should honor NO_LEVEL_CHECK over INTERPOLATE (single‑arg call)', function () {
-    const captured = [];
-    const loggerC = node_forge.log.makeLogger(function () {
-      // Store the raw arguments array for inspection
-      captured.push(Array.from(arguments));
+  it('should honour NO_LEVEL_CHECK flag and call logger with only the message', function () {
+    // logger A – NO_LEVEL_CHECK
+    const loggerA = node_forge.log.makeLogger(function (logger, message) {
+      captured.push({type: 'A', args: arguments.length});
     });
-    node_forge.log.setLevel(loggerC, 'info');
-    loggerC.flags |= node_forge.log.NO_LEVEL_CHECK | node_forge.log.INTERPOLATE;
+    loggerA.flags |= node_forge.log.NO_LEVEL_CHECK;
+    node_forge.log.setLevel(loggerA, 'error');
+    node_forge.log.addLogger(loggerA);
+
+    // logger B – normal, level warning
+    const loggerB = node_forge.log.makeLogger(function (logger, message) {
+      captured.push({type: 'B', args: arguments.length});
+    });
+    node_forge.log.setLevel(loggerB, 'warning');
+    node_forge.log.addLogger(loggerB);
+
+    // logger C – normal, level none (won't receive)
+    const loggerC = node_forge.log.makeLogger(function (logger, message) {
+      captured.push({type: 'C', args: arguments.length});
+    });
+    node_forge.log.setLevel(loggerC, 'none');
     node_forge.log.addLogger(loggerC);
 
     const msg = {
-      level: 'info',
-      category: 'flags',
-      message: 'no‑check + interpolate flags',
-      arguments: ['arg1']
+      level: 'error',
+      category: 'test',
+      message: 'error message',
+      arguments: []
     };
     node_forge.log.logMessage(msg);
 
-    assert.strictEqual(captured.length, 1);
-    // NO_LEVEL_CHECK forces a single‑argument call
-    assert.strictEqual(captured[0].length, 1);
-    assert.strictEqual(captured[0][0], msg);
+    const a = captured.find(c => c.type === 'A');
+    const b = captured.find(c => c.type === 'B');
+    const c = captured.find(c => c.type === 'C');
+
+    assert.ok(a, 'Logger A should have been called');
+    assert.ok(b, 'Logger B should have been called');
+    assert.strictEqual(a.args, 1, 'Logger A should receive only the message');
+    assert.strictEqual(b.args, 2, 'Logger B should receive logger and message');
+    assert.ok(!c, 'Logger C should NOT have been called');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Fresh isolated log instance for the remaining tests                     */
+/* -------------------------------------------------------------------------- */
+
+const freshLog = loadFreshLog();
+silenceConsoleLogger(freshLog); // keep it quiet for all subsequent tests
+
+describe('log.logMessage (fresh isolated log)', function () {
+  let captured; // re‑declare for this suite
+
+  beforeEach(function () {
+    captured = [];
   });
 
-  it('should pass both logger and message when only INTERPOLATE flag is set', function () {
-    const captured = [];
-    const loggerD = node_forge.log.makeLogger(function () {
-      captured.push(Array.from(arguments));
-    });
-    node_forge.log.setLevel(loggerD, 'debug');
-    loggerD.flags |= node_forge.log.INTERPOLATE; // no NO_LEVEL_CHECK
-    node_forge.log.addLogger(loggerD);
+  afterEach(function () {
+    captured = null;
+  });
 
+  it('makeLogger returns a logger with default flags and level "none"', function () {
+    const fn = function () {};
+    const logger = freshLog.makeLogger(fn);
+    assert.strictEqual(logger.flags, 0);
+    assert.strictEqual(logger.f, fn);
+    assert.strictEqual(logger.level, 'none');
+  });
+
+  it('logMessage respects LEVEL_LOCKED flag (should behave like normal)', function () {
+    const logger = freshLog.makeLogger(function (logger, message) {
+      captured.push(message);
+    });
+    // set both flags
+    logger.flags = freshLog.NO_LEVEL_CHECK | freshLog.LEVEL_LOCKED;
+    freshLog.addLogger(logger);
+    const msg = {
+      level: 'info',
+      category: 'flagsTest',
+      message: 'message with NO_LEVEL_CHECK + LEVEL_LOCKED',
+      arguments: []
+    };
+    freshLog.logMessage(msg);
+    assert.strictEqual(captured.length, 1);
+    // because NO_LEVEL_CHECK is set, only one argument is passed internally,
+    // but our spy records the message object regardless.
+    assert.strictEqual(captured[0].level, 'info');
+  });
+
+  it('logger with level "max" receives a lower‑level message', function () {
+    const logger = freshLog.makeLogger(function (logger, message) {
+      captured.push({args: arguments.length});
+    });
+    freshLog.setLevel(logger, 'max');
+    freshLog.addLogger(logger);
     const msg = {
       level: 'debug',
-      category: 'flags',
-      message: 'only interpolate flag',
+      category: 'maxLevel',
+      message: 'debug message should pass max logger',
       arguments: []
     };
-    node_forge.log.logMessage(msg);
-
+    freshLog.logMessage(msg);
     assert.strictEqual(captured.length, 1);
-    // Normal call supplies both logger and message
-    assert.strictEqual(captured[0].length, 2);
-    assert.strictEqual(captured[0][1], msg);
+    assert.strictEqual(captured[0].args, 2, 'should be called with logger and message');
   });
 
-  it('should throw TypeError for a nonexistent level string', function () {
+  it('logger with level "none" receives a message also at level "none"', function () {
+    const logger = freshLog.makeLogger(function (logger, message) {
+      captured.push({args: arguments.length});
+    });
+    // logger is already at level "none" after makeLogger
+    freshLog.addLogger(logger);
     const msg = {
-      level: 'nonexistent',
-      category: 'error',
-      message: 'invalid level',
+      level: 'none',
+      category: 'noneLevel',
+      message: 'edge case none level',
       arguments: []
     };
-    assert.throws(() => {
-      node_forge.log.logMessage(msg);
-    }, TypeError);
+    freshLog.logMessage(msg);
+    assert.strictEqual(captured.length, 1);
+    assert.strictEqual(captured[0].args, 2);
   });
 
-  it('should throw TypeError when level is null', function () {
+  it('logMessage works with an empty logger list (no exception, no calls)', function () {
+    // No custom logger is added – only the silent console logger (level none)
     const msg = {
-      level: null,
-      category: 'error',
-      message: 'null level',
+      level: 'warning',
+      category: 'emptyLoggers',
+      message: 'no logger should be invoked',
       arguments: []
     };
-    assert.throws(() => {
-      node_forge.log.logMessage(msg);
-    }, TypeError);
+    // Should not throw
+    assert.doesNotThrow(() => freshLog.logMessage(msg));
+    // No captured messages because we never added a spy logger
+    // (the console logger is silent)
   });
 
-  it('should pass the exact same message object to all loggers', function () {
-    const capturedE = [];
-    const capturedF = [];
-
-    const loggerE = node_forge.log.makeLogger((logger, message) => {
-      capturedE.push(message);
+  it('logMessage tolerates a null `arguments` property', function () {
+    const logger = freshLog.makeLogger(function (logger, message) {
+      captured.push(message);
     });
-    const loggerF = node_forge.log.makeLogger((logger, message) => {
-      capturedF.push(message);
-    });
+    freshLog.setLevel(logger, 'warning');
+    freshLog.addLogger(logger);
+    const msg = {
+      level: 'error',
+      category: 'missingArgs',
+      message: 'error without arguments property',
+      arguments: null
+    };
+    freshLog.logMessage(msg);
+    assert.strictEqual(captured.length, 1);
+    assert.strictEqual(captured[0].arguments, null);
+  });
 
-    // Both loggers are permissive
-    node_forge.log.setLevel(loggerE, 'debug');
-    node_forge.log.setLevel(loggerF, 'debug');
-    node_forge.log.addLogger(loggerE);
-    node_forge.log.addLogger(loggerF);
+  it('logMessage throws when message level is unknown', function () {
+    const logger = freshLog.makeLogger(function () {});
+    freshLog.addLogger(logger);
+    const msg = {
+      level: 'unknownLevel',
+      category: 'invalid',
+      message: 'this should throw',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError|undefined/);
+  });
+
+  it('logMessage propagates an exception thrown by the first logger', function () {
+    // Logger A – throws
+    const loggerA = freshLog.makeLogger(function () {
+      throw new Error('boom');
+    });
+    freshLog.addLogger(loggerA);
+
+    // Logger B – spy
+    const spy = {called: false};
+    const loggerB = freshLog.makeLogger(function () {
+      spy.called = true;
+    });
+    freshLog.addLogger(loggerB);
 
     const msg = {
       level: 'warning',
-      category: 'identity',
-      message: 'check reference',
-      arguments: [1, 2]
+      category: 'exceptionFlow',
+      message: 'first logger throws',
+      arguments: []
     };
-    node_forge.log.logMessage(msg);
+    assert.throws(() => freshLog.logMessage(msg), /boom/);
+    assert.strictEqual(spy.called, false, 'second logger should not be invoked');
+  });
 
-    assert.strictEqual(capturedE.length, 1);
-    assert.strictEqual(capturedF.length, 1);
-    // Both received the exact same object (===)
-    assert.strictEqual(capturedE[0], msg);
-    assert.strictEqual(capturedF[0], msg);
+  it('logMessage throws when a logger has an invalid level string', function () {
+    const logger = freshLog.makeLogger(function () {});
+    // Force an invalid level (bypass setLevel which would reject)
+    logger.level = 'bogus';
+    freshLog.addLogger(logger);
+    const msg = {
+      level: 'info',
+      category: 'invalidLoggerLevel',
+      message: 'test',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError|undefined/);
+  });
+
+  it('logMessage throws when logger.f is not a function', function () {
+    const badLogger = {flags: 0, f: 42, level: 'debug'};
+    freshLog.addLogger(badLogger);
+    const msg = {
+      level: 'warning',
+      category: 'nonFunctionF',
+      message: 'test',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError/);
+  });
+
+  it('logMessage throws when logger.f is missing', function () {
+    const badLogger = {flags: 0, level: 'debug'};
+    freshLog.addLogger(badLogger);
+    const msg = {
+      level: 'error',
+      category: 'missingF',
+      message: 'test',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError/);
+  });
+
+  it('logMessage throws when message is missing the level property', function () {
+    const logger = freshLog.makeLogger(function () {});
+    freshLog.addLogger(logger);
+    const msg = {
+      category: 'noLevel',
+      message: 'test',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError|undefined/);
+  });
+
+  it('logMessage throws when message.level is null', function () {
+    const logger = freshLog.makeLogger(function () {});
+    freshLog.addLogger(logger);
+    const msg = {
+      level: null,
+      category: 'nullLevel',
+      message: 'test',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError|undefined/);
+  });
+
+  it('logMessage throws when a logger entry is null', function () {
+    freshLog.addLogger(null); // pushes null into the internal array
+    const msg = {
+      level: 'debug',
+      category: 'nullLogger',
+      message: 'test',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError/);
+  });
+
+  it('logMessage throws when a logger entry is a primitive string', function () {
+    freshLog.addLogger('notALogger');
+    const msg = {
+      level: 'info',
+      category: 'primitiveLogger',
+      message: 'test',
+      arguments: []
+    };
+    assert.throws(() => freshLog.logMessage(msg), /TypeError/);
   });
 });

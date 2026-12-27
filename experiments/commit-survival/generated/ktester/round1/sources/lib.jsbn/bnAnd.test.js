@@ -2,55 +2,138 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.and', function () {
-  // Helper to create a BigInteger from a decimal string
-  function BI(val) {
-    return new node_forge.jsbn.BigInteger(String(val));
-  }
+  // References that will be reused in the individual tests
+  let BigInteger;
+  let a, b, result;
 
+  // Suite‑level initialization
   before(function () {
-    // No global setup required for these tests
+    // Grab the constructor exported by node‑forge
+    BigInteger = node_forge.jsbn.BigInteger;
   });
 
+  // Run before every test case
   beforeEach(function () {
-    // No per‑test setup required
+    // Fresh instances for each test – using hexadecimal strings for clarity
+    a = new BigInteger('a1b2c3', 16);
+    b = new BigInteger('123456', 16);
+    result = null;
   });
 
+  // Run after every test case
   afterEach(function () {
-    // No per‑test teardown required
+    // Release references – helps the garbage collector in long test runs
+    a = b = result = null;
   });
 
-  after(function () {
-    // No global teardown required
+  // -----------------------------------------------------------------
+  // Individual test cases
+  // -----------------------------------------------------------------
+
+  it('bnAnd - basic positive operands (same digit length)', function () {
+    // 5 (0b0101) AND 3 (0b0011) = 1 (0b0001)
+    const x = new BigInteger('5', 10);
+    const y = new BigInteger('3', 10);
+    result = x.and(y);
+    assert.strictEqual(result.toString(10), '1');
   });
 
-  it('should perform bitwise AND on two positive numbers', function () {
-    const a = BI(12); // 1100₂
-    const b = BI(10); // 1010₂
-    const result = a.and(b);
-    assert.strictEqual(result.toString(10), '8'); // 1000₂
-    // Ensure a new instance is returned
-    assert.notStrictEqual(result, a);
-    assert.notStrictEqual(result, b);
-  });
-
-  it('should return zero when ANDed with zero', function () {
-    const a = BI(12345);
-    const zero = node_forge.jsbn.BigInteger.ZERO;
-    const result = a.and(zero);
+  it('bnAnd - this longer than a (a.t < this.t)', function () {
+    // 300,000,000 (0x11E1A300) AND 5 = 0
+    const x = new BigInteger('300000000', 10);
+    const y = new BigInteger('5', 10);
+    result = x.and(y);
     assert.strictEqual(result.toString(10), '0');
   });
 
-  it('should return the other operand when ANDed with -1 (all bits set)', function () {
-    const minusOne = BI(-1);
-    const a = BI(987654321);
-    const result = a.and(minusOne);
-    assert.strictEqual(result.toString(10), a.toString(10));
+  it('bnAnd - a longer than this (a.t > this.t)', function () {
+    // 5 AND 300,000,000 = 0
+    const x = new BigInteger('5', 10);
+    const y = new BigInteger('300000000', 10);
+    result = x.and(y);
+    assert.strictEqual(result.toString(10), '0');
   });
 
-  it('should produce zero when operands have no overlapping bits', function () {
-    const a = BI(0b1010); // 10
-    const b = BI(0b0101); // 5
-    const result = a.and(b);
+  it('bnAnd - both operands negative', function () {
+    // -5 AND -3 = -7
+    const x = new BigInteger('-5', 10);
+    const y = new BigInteger('-3', 10);
+    result = x.and(y);
+    assert.strictEqual(result.toString(10), '-7');
+  });
+
+  it('bnAnd - mixed sign (negative & positive)', function () {
+    // -5 AND 3 = 3
+    const x = new BigInteger('-5', 10);
+    const y = new BigInteger('3', 10);
+    result = x.and(y);
+    assert.strictEqual(result.toString(10), '3');
+  });
+
+  it('bnAnd - zero operand (this = 0)', function () {
+    // 0 AND 12345 = 0
+    const x = new BigInteger('0', 10);
+    const y = new BigInteger('12345', 10);
+    result = x.and(y);
     assert.strictEqual(result.toString(10), '0');
+  });
+
+  it('bnAnd - zero operand (a = 0)', function () {
+    // 12345 AND 0 = 0
+    const x = new BigInteger('12345', 10);
+    const y = new BigInteger('0', 10);
+    result = x.and(y);
+    assert.strictEqual(result.toString(10), '0');
+  });
+
+  it('bnAnd - both operands zero', function () {
+    // 0 AND 0 = 0
+    const x = new BigInteger('0', 10);
+    const y = new BigInteger('0', 10);
+    result = x.and(y);
+    assert.strictEqual(result.toString(10), '0');
+  });
+
+  it('bnAnd - null operand', function () {
+    // Calling .and with a null operand should throw TypeError
+    const x = new BigInteger('5', 10);
+    const y = null;
+    assert.throws(() => {
+      x.and(y);
+    }, TypeError);
+  });
+
+  it('bnAnd - undefined operand', function () {
+    // Calling .and with undefined should throw TypeError
+    const x = new BigInteger('5', 10);
+    // intentionally omit the argument to get `undefined`
+    assert.throws(() => {
+      x.and(undefined);
+    }, TypeError);
+  });
+
+  it('bnAnd - primitive number operand (not a BigInteger)', function () {
+    // Passing a plain number instead of a BigInteger should throw TypeError
+    const x = new BigInteger('5', 10);
+    const primitive = 3; // number, not BigInteger
+    assert.throws(() => {
+      x.and(primitive);
+    }, TypeError);
+  });
+
+  it('bnAnd - this is null', function () {
+    // Invoking .and with null as `this` should throw TypeError
+    const y = new BigInteger('5', 10);
+    assert.throws(() => {
+      BigInteger.prototype.and.call(null, y);
+    }, TypeError);
+  });
+
+  it('bnAnd - this is undefined', function () {
+    // Invoking .and with undefined as `this` should throw TypeError
+    const y = new BigInteger('5', 10);
+    assert.throws(() => {
+      BigInteger.prototype.and.call(undefined, y);
+    }, TypeError);
   });
 });

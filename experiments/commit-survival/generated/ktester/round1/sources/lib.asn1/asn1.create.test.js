@@ -1,77 +1,147 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
+// No additional modules required
 
 describe('asn1.create', function () {
-  // reusable constants
-  let UNIVERSAL, INTEGER, BITSTRING;
+  // The function is pure; no global state is modified, but we keep the hooks
+  // for completeness and future extensions.
 
   before(function () {
-    // Grab enum values once the library is loaded
-    UNIVERSAL = node_forge.asn1.Class.UNIVERSAL;
-    INTEGER = node_forge.asn1.Type.INTEGER;
-    BITSTRING = node_forge.asn1.Type.BITSTRING;
+    // Runs once before all tests – nothing to set up for asn1.create.
   });
 
-  it('should create a primitive ASN.1 object with correct flags', function () {
-    const value = '\x01\x02\x03'; // raw bytes for an INTEGER
-    const obj = node_forge.asn1.create(UNIVERSAL, INTEGER, false, value);
+  beforeEach(function () {
+    // Runs before each test – also nothing needed here.
+  });
 
-    // basic properties
-    assert.strictEqual(obj.tagClass, UNIVERSAL);
-    assert.strictEqual(obj.type, INTEGER);
-    assert.strictEqual(obj.constructed, false);
-    // because constructed is false and value is a string, composed should be false
+  afterEach(function () {
+    // Runs after each test – no cleanup required.
+  });
+
+  after(function () {
+    // Runs once after all tests – nothing to tear down.
+  });
+
+  it('should create an ASN.1 object with the supplied fields', function () {
+    const tagClass = node_forge.asn1.Class.UNIVERSAL;
+    const type = node_forge.asn1.Type.INTEGER;
+    const constructed = false;
+    const value = '\x01\x02\x03'; // raw bytes string
+
+    const obj = node_forge.asn1.create(tagClass, type, constructed, value);
+
+    assert.strictEqual(obj.tagClass, tagClass);
+    assert.strictEqual(obj.type, type);
+    assert.strictEqual(obj.constructed, constructed);
+    // composed should be false because value is not an array and constructed is false
     assert.strictEqual(obj.composed, false);
-    // value should be exactly what we passed
     assert.strictEqual(obj.value, value);
+    // No bitStringContents should be present
+    assert.ok(!('bitStringContents' in obj));
   });
 
   it('should set composed flag when constructed is true', function () {
-    const child = node_forge.asn1.create(UNIVERSAL, INTEGER, false, '\x01');
     const obj = node_forge.asn1.create(
-      UNIVERSAL,
+      node_forge.asn1.Class.UNIVERSAL,
       node_forge.asn1.Type.SEQUENCE,
-      true,
-      [child]
+      true,               // constructed
+      []                  // empty array value
     );
 
     assert.strictEqual(obj.constructed, true);
-    // constructed objects are always considered composed
     assert.strictEqual(obj.composed, true);
-    // value should be an array containing the child
-    assert.ok(Array.isArray(obj.value));
-    assert.strictEqual(obj.value.length, 1);
-    assert.strictEqual(obj.value[0], child);
+    assert.deepStrictEqual(obj.value, []); // value unchanged
+  });
+
+  it('should set composed flag when value is an array even if not constructed', function () {
+    const child = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.INTEGER,
+      false,
+      '\x05'
+    );
+
+    const obj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.SEQUENCE,
+      false,               // not constructed
+      [child]              // array value
+    );
+
+    assert.strictEqual(obj.constructed, false);
+    assert.strictEqual(obj.composed, true);
+    assert.deepStrictEqual(obj.value, [child]);
   });
 
   it('should filter out undefined entries from an array value', function () {
-    const child1 = node_forge.asn1.create(UNIVERSAL, INTEGER, false, '\x01');
-    const child2 = node_forge.asn1.create(UNIVERSAL, INTEGER, false, '\x02');
-    const rawArray = [child1, undefined, child2, undefined];
+    const arr = [
+      node_forge.asn1.create(node_forge.asn1.Class.UNIVERSAL,
+        node_forge.asn1.Type.INTEGER, false, '\x01'),
+      undefined,
+      node_forge.asn1.create(node_forge.asn1.Class.UNIVERSAL,
+        node_forge.asn1.Type.INTEGER, false, '\x02')
+    ];
+
     const obj = node_forge.asn1.create(
-      UNIVERSAL,
+      node_forge.asn1.Class.UNIVERSAL,
       node_forge.asn1.Type.SEQUENCE,
-      true,
-      rawArray
+      false,
+      arr
     );
 
-    // undefined entries must be removed
+    // The undefined entry should be removed
     assert.strictEqual(obj.value.length, 2);
-    assert.deepStrictEqual(obj.value, [child1, child2]);
+    assert.ok(!obj.value.includes(undefined));
   });
 
-  it('should correctly create a BITSTRING primitive', function () {
-    const bitStringValue = '\x00\xFF\xAA'; // first byte is unused‑bits count (0)
-    // Note: the current version of node‑forge does not support the
-    // `options` argument for `asn1.create`, so we only verify the basic
-    // properties of the created object.
-    const obj = node_forge.asn1.create(UNIVERSAL, BITSTRING, false, bitStringValue);
+  it('should attach bitStringContents and original copy when options are provided', function () {
+    const bitStringContents = '\x00\xFF\xAA'; // dummy content
+    const options = { bitStringContents };
 
-    // Verify fundamental fields
-    assert.strictEqual(obj.tagClass, UNIVERSAL);
-    assert.strictEqual(obj.type, BITSTRING);
-    assert.strictEqual(obj.constructed, false);
-    assert.strictEqual(obj.composed, false);
-    assert.strictEqual(obj.value, bitStringValue);
+    const obj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.BITSTRING,
+      false,
+      '\x00', // value (unused bits byte)
+      options
+    );
+
+    // Verify the extra properties exist
+    assert.strictEqual(obj.bitStringContents, bitStringContents);
+    assert.ok('original' in obj);
+
+    // The original copy should be deep‑equal to the object (except for the
+    // circular reference to original itself). Use asn1.equals for comparison.
+    const equal = node_forge.asn1.equals(obj, obj.original);
+    assert.strictEqual(equal, true);
+  });
+
+  it('original copy should not be affected by later mutations of the object', function () {
+    const options = { bitStringContents: '\x00\x01' };
+    const obj = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.BITSTRING,
+      false,
+      '\x00',
+      options
+    );
+
+    // Mutate the live object
+    obj.value = '\xFF';
+    obj.tagClass = node_forge.asn1.Class.PRIVATE;
+
+    // The stored original copy must remain unchanged
+    const original = obj.original;
+    assert.notStrictEqual(obj.value, original.value);
+    assert.notStrictEqual(obj.tagClass, original.tagClass);
+    // Ensure original still validates as equal to a freshly created copy
+    const freshCopy = node_forge.asn1.create(
+      node_forge.asn1.Class.UNIVERSAL,
+      node_forge.asn1.Type.BITSTRING,
+      false,
+      '\x00',
+      options
+    );
+    assert.strictEqual(node_forge.asn1.equals(original, freshCopy), true);
   });
 });

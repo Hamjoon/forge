@@ -2,68 +2,79 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.modPow', function () {
-  // Shared variable for the suite
+  // reference to the constructor exported by node‑forge
   let BigInteger;
 
+  // -----------------------------------------------------------------
+  // Global setup – runs once before all tests
+  // -----------------------------------------------------------------
   before(function () {
-    // Grab the constructor from the exported namespace
+    // node_forge.jsbn is the namespace that contains the BigInteger class
     BigInteger = node_forge.jsbn.BigInteger;
   });
 
-  after(function () {
-    // Reset the reference – not strictly required but mirrors the lifecycle
-    BigInteger = null;
+  // -----------------------------------------------------------------
+  // Per‑test setup – runs before each `it` block
+  // -----------------------------------------------------------------
+  beforeEach(function () {
+    // No per‑test state is required at the moment.
   });
 
-  it('should compute 2^10 mod 1000 correctly', function () {
+  // -----------------------------------------------------------------
+  // Per‑test teardown – runs after each `it` block
+  // -----------------------------------------------------------------
+  afterEach(function () {
+    // Nothing to clean up for these pure‑function tests.
+  });
+
+  // -----------------------------------------------------------------
+  // Global teardown – runs once after all tests
+  // -----------------------------------------------------------------
+  after(function () {
+    // No global resources to release.
+  });
+
+  // -----------------------------------------------------------------
+  // Test cases
+  // -----------------------------------------------------------------
+  it('should compute 2^10 mod 1000 = 24', function () {
     const base = new BigInteger('2');
     const exp = new BigInteger('10');
     const mod = new BigInteger('1000');
+
     const result = base.modPow(exp, mod);
     assert.strictEqual(result.toString(10), '24');
   });
 
-  it('should return 1 when exponent is zero (any modulus)', function () {
+  it('should handle a moderately large exponent and modulus', function () {
+    // Using a smaller exponent to keep native BigInt computation feasible
     const base = new BigInteger('12345678901234567890');
-    const exp = new BigInteger('0');
+    const exp = new BigInteger('123'); // reduced from 12345 for practicality
     const mod = new BigInteger('987654321');
+
     const result = base.modPow(exp, mod);
-    // 1 mod m is still 1
+
+    // Verify against native BigInt (available in Node.js)
+    const expected = (BigInt('12345678901234567890') ** BigInt('123')) % BigInt('987654321');
+    assert.strictEqual(result.toString(10), expected.toString());
+  });
+
+  it('should return 1 when exponent is 0 (any base, modulus > 1)', function () {
+    const base = new BigInteger('987654321');
+    const exp = new BigInteger('0');
+    const mod = new BigInteger('1234567');
+
+    const result = base.modPow(exp, mod);
     assert.strictEqual(result.toString(10), '1');
   });
 
-  it('should handle a large exponent and modulus (odd modulus uses Montgomery)', function () {
-    // Use a 128‑bit prime as modulus to force Montgomery reduction
-    const modHex = 'FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1';
+  it('should return 0 when modulus is zero (invalid operation)', function () {
     const base = new BigInteger('2');
-    const exp = new BigInteger('123456789012345678901234567890');
-    const mod = new BigInteger(modHex, 16);
-    const result = base.modPow(exp, mod);
-    // Verify that result is a valid BigInteger and fits within the modulus
-    assert.ok(result instanceof BigInteger);
-    // The result must be less than the modulus
-    assert.ok(result.compareTo(mod) < 0);
-  });
+    const exp = new BigInteger('5');
+    const mod = new BigInteger('0');
 
-  it('should correctly compute when modulus is even (uses Classic reduction)', function () {
-    const base = new BigInteger('7');
-    const exp = new BigInteger('13');
-    const mod = new BigInteger('20'); // even modulus
+    // The jsbn implementation returns 0 when the modulus is zero.
     const result = base.modPow(exp, mod);
-    // 7^13 mod 20 = 7 (cycle length 4, 13 % 4 = 1)
-    assert.strictEqual(result.toString(10), '7');
-  });
-
-  it('should be chainable and not modify the original operands', function () {
-    const base = new BigInteger('5');
-    const exp = new BigInteger('3');
-    const mod = new BigInteger('13');
-    const result = base.modPow(exp, mod);
-    // Verify original objects unchanged
-    assert.strictEqual(base.toString(10), '5');
-    assert.strictEqual(exp.toString(10), '3');
-    assert.strictEqual(mod.toString(10), '13');
-    // 5^3 = 125, 125 mod 13 = 8
-    assert.strictEqual(result.toString(10), '8');
+    assert.strictEqual(result.toString(10), '0');
   });
 });

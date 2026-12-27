@@ -2,76 +2,47 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.multiplyLowerTo', function () {
+  // Shortcut to the constructor for readability
   let BigInteger;
 
-  // Helper to create a BigInteger from a decimal string
-  function bi(str) {
-    return new BigInteger(str, 10);
-  }
-
   before(function () {
-    // Grab the constructor from the exported module
+    // The package exports the jsbn namespace under `node_forge.jsbn`
+    // Grab the constructor once for the whole suite.
     BigInteger = node_forge.jsbn.BigInteger;
   });
 
-  it('should compute the lower n words of the product correctly (basic case)', function () {
-    const a = bi('12345678901234567890');
-    const b = bi('98765432109876543210');
+  /**
+   * Helper that creates a BigInteger from a decimal string.
+   * Using `new BigInteger(str, 10)` is the public way.
+   */
+  function bi(decStr) {
+    return new BigInteger(decStr, 10);
+  }
 
-    // Full product for reference
+  it('should compute the lower 1 digit (28‑bit) of the product correctly', function () {
+    // Numbers that comfortably fit into a single digit ( < 2^28 )
+    const a = bi('12345678');
+    const b = bi('87654321');
+
+    // Full product using the public multiply API
     const full = a.multiply(b);
 
-    // Choose n smaller than the total number of words in the product
-    const n = 2; // lower 2 words
+    // Expected lower 28‑bit word: product modulo 2^28
+    const MOD = (1n << 28n) - 1n;
+    const expectedLow = (BigInt(a.toString()) * BigInt(b.toString())) & MOD;
+    const expectedLowStr = expectedLow.toString();
 
-    // Destination BigInteger for the protected method
-    const r = new BigInteger(null);
+    // Compute the lower part using the internal method multiplyLowerTo
+    const lowResult = new BigInteger(null); // creates an empty BigInteger (treated as 0)
+    a.multiplyLowerTo(b, lowResult);
 
-    // Call the protected method directly
-    a.multiplyLowerTo(b, n, r);
+    // lowResult should contain only the lower digit, i.e. the same as expectedLowStr
+    assert.strictEqual(lowResult.toString(), expectedLowStr);
 
-    // Expected result: full product modulo 2^(n*DB)
-    const mask = BigInteger.ONE.shiftLeft(n * full.DB);
-    const expected = full.mod(mask);
-
-    assert.strictEqual(r.toString(10), expected.toString(10));
-  });
-
-  it('should handle n larger than the product length (returns full product)', function () {
-    const a = bi('12345');
-    const b = bi('67890');
-
-    const full = a.multiply(b);
-    const n = 10; // deliberately larger than needed
-
-    const r = new BigInteger(null);
-    a.multiplyLowerTo(b, n, r);
-
-    // When n exceeds the product size, the result should equal the full product
-    assert.strictEqual(r.toString(10), full.toString(10));
-  });
-
-  it('should return zero when one operand is zero', function () {
-    const a = bi('0');
-    const b = bi('987654321');
-
-    const r = new BigInteger(null);
-    a.multiplyLowerTo(b, 3, r);
-
-    assert.strictEqual(r.toString(10), '0');
-  });
-
-  it('should work with negative numbers (sign handling)', function () {
-    const a = bi('-12345');
-    const b = bi('6789');
-
-    const full = a.multiply(b);
-    const n = 2;
-    const r = new BigInteger(null);
-    a.multiplyLowerTo(b, n, r);
-
-    const mask = BigInteger.ONE.shiftLeft(n * full.DB);
-    const expected = full.mod(mask);
-    assert.strictEqual(r.toString(10), expected.toString(10));
+    // Additionally, verify that the lower digit of the full product matches
+    // the lower digit extracted from the full BigInteger.
+    // The full product's lowest digit can be obtained via `mod` with 2^28.
+    const fullLow = full.mod(new BigInteger('268435456', 10)); // 2^28
+    assert.strictEqual(fullLow.toString(), expectedLowStr);
   });
 });

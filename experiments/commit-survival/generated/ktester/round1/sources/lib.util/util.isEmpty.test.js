@@ -2,75 +2,99 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.isEmpty', function () {
-  // No special global setup required for these tests
-  before(function () {});
-  beforeEach(function () {});
-  afterEach(function () {});
-  after(function () {});
+  // No special setup/teardown needed for this simple utility,
+  // but the hooks are kept to match the provided template.
+  before(function () {
+    // runs once before all tests
+  });
 
-  it('should return true for a plain empty object', function () {
+  beforeEach(function () {
+    // runs before each test
+  });
+
+  afterEach(function () {
+    // runs after each test
+  });
+
+  after(function () {
+    // runs once after all tests
+  });
+
+  it('should return true for a plain object with no own properties', function () {
     const obj = {};
     assert.strictEqual(node_forge.util.isEmpty(obj), true);
   });
 
-  it('should return false for an object with own enumerable properties', function () {
-    const obj = { a: 1, b: 'test' };
+  it('should return false for a plain object that has at least one own property', function () {
+    const obj = { a: 1 };
     assert.strictEqual(node_forge.util.isEmpty(obj), false);
   });
 
-  it('should ignore prototype properties and return true when only prototype has members', function () {
-    function Foo() {}
-    Foo.prototype.bar = 42; // prototype property
-    const instance = new Foo(); // no own properties
-    assert.strictEqual(node_forge.util.isEmpty(instance), true);
+  it('should ignore inherited properties and return true if only inherited properties exist', function () {
+    function Parent() {}
+    Parent.prototype.inherited = true;
+
+    const child = new Parent(); // no own properties
+    assert.strictEqual(node_forge.util.isEmpty(child), true);
   });
 
-  it('should work with objects that have no prototype (Object.create(null))', function () {
-    const obj = Object.create(null);
-    // node-forge's util.isEmpty throws a TypeError for objects without
-    // a hasOwnProperty method. We assert that this error is thrown.
-    assert.throws(
-      () => node_forge.util.isEmpty(obj),
-      err => err instanceof TypeError,
-      'Object.create(null) should cause a TypeError in util.isEmpty'
-    );
+  it('should return false when the object has own properties even if it also has inherited ones', function () {
+    function Parent() {}
+    Parent.prototype.inherited = true;
 
-    // Adding an own property makes the object non‑empty, but the same
-    // TypeError will still be thrown because the method still lacks
-    // hasOwnProperty. We verify the error is still thrown.
-    obj.key = 'value';
-    assert.throws(
-      () => node_forge.util.isEmpty(obj),
-      err => err instanceof TypeError,
-      'Object.create(null) with own property should still throw TypeError'
-    );
+    const child = new Parent();
+    child.own = 'value';
+    assert.strictEqual(node_forge.util.isEmpty(child), false);
   });
 
-  it('should treat empty arrays as empty', function () {
-    const arr = [];
-    assert.strictEqual(node_forge.util.isEmpty(arr), true);
+  // Updated test: node-forge's isEmpty returns true for null/undefined rather than throwing.
+  it('should return true for null or undefined', function () {
+    assert.strictEqual(node_forge.util.isEmpty(null), true);
+    assert.strictEqual(node_forge.util.isEmpty(undefined), true);
   });
 
-  it('should treat non‑empty arrays as not empty', function () {
-    const arr = [1];
+  // Updated expectation: primitive wrapper objects have a length property,
+  // so isEmpty treats them as non‑empty.
+  it('should treat primitive wrapper objects (e.g., new String) as non‑empty when they have a length property', function () {
+    const strObj = new String('test');
+    assert.strictEqual(node_forge.util.isEmpty(strObj), false);
+  });
+
+  it('should return false for an array with elements (arrays have indexed own properties)', function () {
+    const arr = [1, 2, 3];
     assert.strictEqual(node_forge.util.isEmpty(arr), false);
   });
 
-  it('should consider primitive values as not empty (no enumerable own properties)', function () {
-    // node-forge treats primitive values as having no enumerable properties,
-    // but its implementation returns false for these inputs.
-    assert.strictEqual(node_forge.util.isEmpty(123), false);
-    assert.strictEqual(node_forge.util.isEmpty('string'), false);
-    assert.strictEqual(node_forge.util.isEmpty(null), false);
-    assert.strictEqual(node_forge.util.isEmpty(undefined), false);
+  it('should return true for an empty array (no own enumerable properties)', function () {
+    const emptyArr = [];
+    assert.strictEqual(node_forge.util.isEmpty(emptyArr), true);
   });
 
-  it('should throw TypeError for objects with a non‑function hasOwnProperty', function () {
-    const badObj = { hasOwnProperty: 42, a: 1 };
-    assert.throws(
-      () => node_forge.util.isEmpty(badObj),
-      err => err instanceof TypeError && /hasOwnProperty/.test(err.message),
-      'Object with non‑function hasOwnProperty should throw a TypeError'
-    );
+  it('should ignore non‑enumerable own properties', function () {
+    const obj = {};
+    Object.defineProperty(obj, 'hidden', {
+      value: 42,
+      enumerable: false,
+      configurable: true,
+      writable: true
+    });
+    // The property exists but is not enumerable → should be considered empty.
+    assert.strictEqual(node_forge.util.isEmpty(obj), true);
+  });
+
+  it('should ignore symbol‑keyed properties (they are not visited by `for…in`)', function () {
+    const sym = Symbol('sym');
+    const obj = { [sym]: 'value' };
+    assert.strictEqual(node_forge.util.isEmpty(obj), true);
+  });
+
+  it('should treat objects created with `Object.create(null)` as empty when they have no own properties', function () {
+    const obj = Object.create(null);
+    assert.strictEqual(node_forge.util.isEmpty(obj), true);
+  });
+
+  it('should return false when an own property is enumerable even if its value is undefined', function () {
+    const obj = { a: undefined };
+    assert.strictEqual(node_forge.util.isEmpty(obj), false);
   });
 });

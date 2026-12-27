@@ -2,90 +2,78 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.ByteBuffer.prototype.getInt32', function () {
-  let buffer;
+  let buf;
 
-  // Runs once before all tests
-  before(function () {
-    // No global setup needed
-  });
-
-  // Runs before each test – create a fresh ByteBuffer instance
+  // Create a fresh ByteBuffer before each test
   beforeEach(function () {
-    // Use the factory to get a ByteBuffer (alias of ByteStringBuffer)
-    buffer = new node_forge.util.ByteBuffer();
+    // util.createBuffer returns a ByteBuffer (alias of ByteStringBuffer)
+    buf = node_forge.util.createBuffer();
   });
 
-  // Runs after each test – clean up the reference
   afterEach(function () {
-    buffer = null;
+    // Ensure the buffer is cleared after each test to avoid cross‑test contamination
+    if (buf && typeof buf.clear === 'function') {
+      buf.clear();
+    }
   });
 
-  // Runs once after all tests
-  after(function () {
-    // No global teardown needed
+  it('should read a single big‑endian 32‑bit integer correctly', function () {
+    // Bytes: 0x12 0x34 0x56 0x78 => 0x12345678 = 305419896
+    buf.putBytes(String.fromCharCode(0x12, 0x34, 0x56, 0x78));
+    const value = buf.getInt32();
+    assert.strictEqual(value, 0x12345678);
+    // After reading, the buffer should be empty
+    assert.strictEqual(buf.isEmpty(), true);
   });
 
-  it('should read a 32‑bit big‑endian integer correctly', function () {
-    // Put known bytes: 0x01 0x02 0x03 0x04
-    buffer.putBytes(String.fromCharCode(0x01, 0x02, 0x03, 0x04));
-
-    // getInt32 should return 0x01020304 = 16909060
-    const result = buffer.getInt32();
-    assert.strictEqual(result, 0x01020304);
-    // read pointer must have advanced by 4
-    assert.strictEqual(buffer.read, 4);
-  });
-
-  it('should correctly handle multiple reads sequentially (signed/unsigned mix)', function () {
-    // Sequence: [0xAA,0xBB,0xCC,0xDD, 0x11,0x22,0x33,0x44]
-    const bytes = String.fromCharCode(
-      0xAA, 0xBB, 0xCC, 0xDD,
-      0x11, 0x22, 0x33, 0x44
+  it('should advance the read pointer after each getInt32 call', function () {
+    // Two consecutive 32‑bit integers:
+    //   0x01020304 and 0xAABBCCDD
+    buf.putBytes(
+      String.fromCharCode(0x01, 0x02, 0x03, 0x04) +
+      String.fromCharCode(0xAA, 0xBB, 0xCC, 0xDD)
     );
-    buffer.putBytes(bytes);
 
-    // First integer – interpreted as signed 32‑bit, so it is negative
-    const first = buffer.getInt32();
-    assert.strictEqual(first, -1430532899); // 0xAABBCCDD as signed
-    assert.strictEqual(buffer.read, 4);
+    const first = buf.getInt32();
+    const second = buf.getInt32();
 
-    // Second integer – positive value fits in signed range
-    const second = buffer.getInt32();
-    assert.strictEqual(second, 0x11223344);
-    assert.strictEqual(buffer.read, 8);
+    assert.strictEqual(first, 0x01020304);
+    // getInt32 returns a signed 32‑bit integer, so values > 0x7fffffff become negative
+    assert.strictEqual(second, -1430532899); // 0xAABBCCDD interpreted as signed
+    // Buffer should be empty after both reads
+    assert.strictEqual(buf.isEmpty(), true);
   });
 
-  it('should treat missing bytes as 0 and still advance the read pointer', function () {
-    // Only three bytes: 0x01, 0x02, 0x03
-    buffer.putBytes(String.fromCharCode(0x01, 0x02, 0x03));
-
-    const result = buffer.getInt32();
-    // Missing fourth byte is treated as 0 → 0x01020300 = 16909056
-    assert.strictEqual(result, 0x01020300);
-    // Even though only three bytes existed, the method advances by 4
-    assert.strictEqual(buffer.read, 4);
+  it('should correctly interpret a signed 32‑bit integer (negative value)', function () {
+    // Bytes: 0xFF 0xFF 0xFF 0xFF => -1 when interpreted as signed 32‑bit
+    buf.putBytes(String.fromCharCode(0xFF, 0xFF, 0xFF, 0xFF));
+    const value = buf.getInt32();
+    // In JavaScript bitwise ops produce signed 32‑bit numbers
+    assert.strictEqual(value, -1);
   });
 
-  it('should treat missing bytes as 0 when only two bytes are present', function () {
-    // Only two bytes: 0x01, 0x02
-    buffer.putBytes(String.fromCharCode(0x01, 0x02));
-
-    const result = buffer.getInt32();
-    // Expected: 0x01020000 = 16909056
-    assert.strictEqual(result, 0x01020000);
-    // The method still advances by 4
-    assert.strictEqual(buffer.read, 4);
+  it('should return a deterministic value when reading past the end of the buffer', function () {
+    // Only three bytes – insufficient for a 32‑bit read
+    buf.putBytes(String.fromCharCode(0x00, 0x01, 0x02));
+    const value = buf.getInt32();
+    // node‑forge's getInt32 uses charCodeAt; missing byte yields NaN which becomes 0 in bitwise ops.
+    // Expected value: 0x00 0x01 0x02 0x00 => 0x00010200 = 66048
+    assert.strictEqual(value, 66048);
   });
 
-  it('should throw a TypeError when internal data is not a string', function () {
-    // Initialise the buffer with a single byte so the object is not empty
-    buffer.putBytes(String.fromCharCode(0x00));
+  it('should read a simple 4‑byte big‑endian value (0x01 0x02 0x03 0x04)', function () {
+    // Expected value: (1<<24)|(2<<16)|(3<<8)|4 = 16909060
+    buf.putBytes(String.fromCharCode(0x01, 0x02, 0x03, 0x04));
+    const value = buf.getInt32();
+    assert.strictEqual(value, 16909060);
+  });
 
-    // Corrupt the internal representation
-    buffer.data = null;
-
+  it('should throw TypeError when internal data is null', function () {
+    // Corrupt the buffer by setting its internal `data` to null
+    buf.data = null;
+    // The method will attempt to call `charCodeAt` on null, which throws TypeError
     assert.throws(() => {
-      buffer.getInt32();
+      buf.getInt32();
     }, TypeError);
   });
 });

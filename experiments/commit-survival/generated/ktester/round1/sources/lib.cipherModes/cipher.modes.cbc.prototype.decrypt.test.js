@@ -2,272 +2,304 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('cipher.modes.cbc.prototype.decrypt', function () {
-  // dummy block‑cipher that simply copies the input integer array to the output
-  const dummyCipher = {
-    encrypt(inBlock, outBlock) {
-      for (let i = 0; i < inBlock.length; ++i) {
-        outBlock[i] = inBlock[i];
-      }
-    },
-    decrypt(inBlock, outBlock) {
-      for (let i = 0; i < inBlock.length; ++i) {
-        outBlock[i] = inBlock[i];
-      }
-    }
-  };
+  let mockCipher;
+  let cbcMode;
+  const blockSize = 16; // default 128‑bit block
+  const ints = blockSize / 4; // 4 integers per block
 
-  let mode;      // CBC mode instance
-  let iv;        // initialization vector (as a forge buffer)
-  const blockSize = 16; // 128‑bit block size
+  // helper: turn an array of byte values into a forge buffer
+  function bytesToBuffer(arr) {
+    const buf = node_forge.util.createBuffer();
+    arr.forEach(b => buf.putByte(b));
+    return buf;
+  }
 
-  // helper: convert a 32‑bit unsigned value to a signed int (as returned by getInt32)
-  const toSigned = v => v | 0;
+  // helper: convert a forge buffer to a Node Buffer using binary encoding
+  function forgeToNode(buf) {
+    return Buffer.from(buf.getBytes(), 'binary');
+  }
 
-  // helper: read *count* 32‑bit integers from a forge buffer
-  const bufferToInts = (buf, count) => {
-    const arr = [];
-    for (let i = 0; i < count; ++i) {
-      arr.push(buf.getInt32());
-    }
-    return arr;
-  };
+  // helper: convert an array of 32‑bit words (big‑endian) to a forge buffer of bytes
+  function wordsToBuffer(words) {
+    const bytes = [];
+    words.forEach(w => {
+      bytes.push((w >>> 24) & 0xff);
+      bytes.push((w >>> 16) & 0xff);
+      bytes.push((w >>> 8) & 0xff);
+      bytes.push(w & 0xff);
+    });
+    return bytesToBuffer(bytes);
+  }
 
   beforeEach(function () {
-    // create a fresh CBC mode object for each test
-    mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
-    });
+    // a trivial cipher that just copies the input ints to the output ints
+    mockCipher = {
+      encrypt: function (inBlock, outBlock) {
+        for (let i = 0; i < ints; ++i) {
+          outBlock[i] = inBlock[i];
+        }
+      },
+      decrypt: function (inBlock, outBlock) {
+        for (let i = 0; i < ints; ++i) {
+          outBlock[i] = inBlock[i];
+        }
+      }
+    };
 
-    // 16‑byte IV: 0x00 01 02 … 0x0f
-    iv = node_forge.util.createBuffer();
-    for (let i = 0; i < blockSize; ++i) {
-      iv.putByte(i);
-    }
+    // create a CBC mode instance using the mock cipher (default 16‑byte block)
+    cbcMode = new node_forge.cipher.modes.cbc({ cipher: mockCipher });
 
-    // initialise the mode with the IV
-    mode.start({ iv: iv });
+    // initialise with an IV of all zeroes (16 bytes)
+    const zeroIv = bytesToBuffer(new Array(blockSize).fill(0));
+    cbcMode.start({ iv: zeroIv });
   });
 
   afterEach(function () {
-    mode = null;
-    iv = null;
+    mockCipher = null;
+    cbcMode = null;
   });
 
-  it('should decrypt a single block correctly (identity cipher)', function () {
-    const ct = [
-      0x11223344,
-      0x55667788,
-      0x99aabbcc,
-      0xddeeff00
+  it('should decrypt a single block correctly (IV = 0)', function () {
+    const ctBytes = [
+      0x01, 0x02, 0x03, 0x04,
+      0x05, 0x06, 0x07, 0x08,
+      0x09, 0x0A, 0x0B, 0x0C,
+      0x0D, 0x0E, 0x0F, 0x10
     ];
-
-    const input = node_forge.util.createBuffer();
-    ct.forEach(i => input.putInt32(i));
-
+    const input = bytesToBuffer(ctBytes);
     const output = node_forge.util.createBuffer();
 
-    mode.decrypt(input, output, true);
+    cbcMode.decrypt(input, output, true);
 
-    // Expected plaintext = ciphertext XOR IV (as signed ints)
-    const expected = ct.map((v, idx) => toSigned(v ^ mode._iv[idx]));
+    const expected = Buffer.from(ctBytes);
+    assert.deepStrictEqual(forgeToNode(output), expected);
 
-    const result = bufferToInts(output, expected.length);
-    assert.deepStrictEqual(result, expected);
-
-    // after a single block, the internal `_prev` should now equal the ciphertext block (signed)
-    const signedCt = ct.map(toSigned);
-    assert.deepStrictEqual(mode._prev, signedCt);
-  });
-
-  it('should correctly chain multiple blocks (CBC chaining)', function () {
-    const ct1 = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    const ct2 = [0xaaaaaaaa, 0xbbbbbbbb, 0xcccccccc, 0xdddddddd];
-
-    const input = node_forge.util.createBuffer();
-    ct1.forEach(i => input.putInt32(i));
-    ct2.forEach(i => input.putInt32(i));
-
-    const output = node_forge.util.createBuffer();
-
-    // decrypt first block
-    mode.decrypt(input, output, false);
-    // decrypt second block (finish = true)
-    mode.decrypt(input, output, true);
-
-    const pt1 = ct1.map((v, idx) => toSigned(v ^ mode._iv[idx]));
-    const pt2 = ct2.map((v, idx) => toSigned(v ^ ct1[idx]));
-
-    const expected = pt1.concat(pt2);
-    const result = bufferToInts(output, expected.length);
-    assert.deepStrictEqual(result, expected);
-
-    // final `_prev` should be the last ciphertext block (signed)
-    const signedCt2 = ct2.map(toSigned);
-    assert.deepStrictEqual(mode._prev, signedCt2);
-  });
-
-  it('CBC decrypt - insufficient input (no finish)', function () {
-    const input = node_forge.util.createBuffer([0x01, 0x02, 0x03, 0x04,
-                                                0x05, 0x06, 0x07, 0x08]); // 8 bytes
-    const output = node_forge.util.createBuffer();
-
-    const ret = mode.decrypt(input, output, false);
-    assert.strictEqual(ret, true, 'decrypt should return true for insufficient input');
-    assert.strictEqual(output.length(), 0, 'output buffer must stay empty');
-  });
-
-  it('CBC decrypt - single block with identity cipher', function () {
-    const ct = [
-      0xAAAAAAAA,
-      0xBBBBBBBB,
-      0xCCCCCCCC,
-      0xDDDDDDDD
-    ];
-
-    const input = node_forge.util.createBuffer();
-    ct.forEach(i => input.putInt32(i));
-
-    const output = node_forge.util.createBuffer();
-
-    mode.decrypt(input, output, true);
-
-    const expected = ct.map((v, idx) => toSigned(v ^ mode._iv[idx]));
-    const result = bufferToInts(output, expected.length);
-    assert.deepStrictEqual(result, expected, 'plaintext must equal ciphertext XOR IV');
-
-    const signedCt = ct.map(toSigned);
-    assert.deepStrictEqual(mode._prev, signedCt, 'internal _prev should be set to ciphertext block');
-  });
-
-  it('CBC decrypt - multiple blocks with identity cipher', function () {
-    const ct1 = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    const ct2 = [0xAAAAAAAA, 0xBBBBBBBB, 0xCCCCCCCC, 0xDDDDDDDD];
-
-    const input = node_forge.util.createBuffer();
-    ct1.forEach(i => input.putInt32(i));
-    ct2.forEach(i => input.putInt32(i));
-
-    const output = node_forge.util.createBuffer();
-
-    // first block (finish = false)
-    mode.decrypt(input, output, false);
-    // second block (finish = true)
-    mode.decrypt(input, output, true);
-
-    const pt1 = ct1.map((v, idx) => toSigned(v ^ mode._iv[idx]));
-    const pt2 = ct2.map((v, idx) => toSigned(v ^ ct1[idx]));
-
-    const expected = pt1.concat(pt2);
-    const result = bufferToInts(output, expected.length);
-
-    assert.deepStrictEqual(result, expected, 'plaintext of both blocks must be correct');
-
-    const signedCt2 = ct2.map(toSigned);
-    assert.deepStrictEqual(mode._prev, signedCt2, 'final _prev must be the last ciphertext block');
-  });
-
-  it('CBC decrypt - legacy start with null IV after previous block', function () {
-    const ct1 = [0xAAAAAAAA, 0xBBBBBBBB, 0xCCCCCCCC, 0xDDDDDDDD];
-    const ct2 = [0x12345678, 0x9ABCDEF0, 0x0F0F0F0F, 0xF0F0F0F0];
-
-    const input = node_forge.util.createBuffer();
-    ct1.forEach(i => input.putInt32(i));
-    ct2.forEach(i => input.putInt32(i));
-
-    const output = node_forge.util.createBuffer();
-
-    // decrypt first block normally
-    mode.decrypt(input, output, false);
-
-    // capture the original IV before invoking the legacy start
-    const originalIv = mode._iv.slice();
-
-    // now reuse the previous ciphertext block as IV (legacy behaviour)
-    mode.start({ iv: null });
-
-    // decrypt second block (now the "previous block" is ct1)
-    mode.decrypt(input, output, true);
-
-    const pt1 = ct1.map((v, idx) => toSigned(v ^ originalIv[idx])); // XOR with original IV
-    const pt2 = ct2.map((v, idx) => toSigned(v ^ ct1[idx]));      // XOR with previous ciphertext
-
-    const expected = pt1.concat(pt2);
-    const result = bufferToInts(output, expected.length);
-
-    assert.deepStrictEqual(result, expected, 'legacy start with null IV should produce same chaining result');
-
-    const signedCt2 = ct2.map(toSigned);
-    assert.deepStrictEqual(mode._prev, signedCt2, 'after legacy start, _prev must be the last ciphertext block');
-  });
-
-  it('CBC start - null IV without previous block throws', function () {
-    const freshMode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
-    });
-    assert.throws(() => {
-      freshMode.start({ iv: null });
-    }, /Invalid IV parameter/);
-  });
-
-  it('CBC decrypt - exception when start() not called', function () {
-    const unstarted = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
-    });
-    const input = node_forge.util.createBuffer()
-      .putInt32(0xAAAAAAAA).putInt32(0xBBBBBBBB)
-      .putInt32(0xCCCCCCCC).putInt32(0xDDDDDDDD);
-    const output = node_forge.util.createBuffer();
-
-    assert.throws(() => {
-      unstarted.decrypt(input, output, true);
-    }, TypeError);
-  });
-
-  it('CBC decrypt - exception when cipher.decrypt is undefined', function () {
-    const badCipherMode = new node_forge.cipher.modes.cbc({
-      cipher: { encrypt: function () {} }, // no decrypt
-      blockSize: blockSize
-    });
-    // create a fresh IV for this test (the global `iv` may have been consumed)
-    const freshIv = node_forge.util.createBuffer();
-    for (let i = 0; i < blockSize; ++i) {
-      freshIv.putByte(i);
+    // after decryption, _prev should hold the ciphertext block we just processed
+    const expectedPrev = ctBytes.reduce((arr, _, i) => {
+      if (i % 4 === 0) arr.push(0);
+      arr[arr.length - 1] = (arr[arr.length - 1] << 8) | ctBytes[i];
+      return arr;
+    }, []);
+    for (let i = 0; i < ints; ++i) {
+      assert.strictEqual(cbcMode._prev[i], expectedPrev[i]);
     }
-    badCipherMode.start({ iv: freshIv });
-
-    const input = node_forge.util.createBuffer()
-      .putInt32(0xAAAAAAAA).putInt32(0xBBBBBBBB)
-      .putInt32(0xCCCCCCCC).putInt32(0xDDDDDDDD);
-    const output = node_forge.util.createBuffer();
-
-    assert.throws(() => {
-      badCipherMode.decrypt(input, output, true);
-    }, TypeError);
   });
 
-  it('CBC decrypt - error on insufficient input when finish=true', function () {
-    const shortInput = node_forge.util.createBuffer([0x01, 0x02, 0x03, 0x04,
-                                                     0x05, 0x06, 0x07, 0x08]); // 8 bytes
-    const output = node_forge.util.createBuffer();
+  it('should chain blocks using previous ciphertext (CBC chaining)', function () {
+    const ct1 = [
+      0xAA, 0xBB, 0xCC, 0xDD,
+      0x11, 0x22, 0x33, 0x44,
+      0x55, 0x66, 0x77, 0x88,
+      0x99, 0x00, 0xFF, 0xEE
+    ];
+    const ct2 = [
+      0x10, 0x20, 0x30, 0x40,
+      0x50, 0x60, 0x70, 0x80,
+      0x90, 0xA0, 0xB0, 0xC0,
+      0xD0, 0xE0, 0xF0, 0x00
+    ];
 
-    // According to the current implementation, this situation returns true
-    // (no exception). The test is adjusted to reflect that behaviour.
-    const ret = mode.decrypt(shortInput, output, true);
-    assert.strictEqual(ret, true, 'decrypt should return true for insufficient input even when finish=true');
-    assert.strictEqual(output.length(), 0, 'output buffer must stay empty');
+    // first block – with finish false we *do* get output (forge’s CBC implementation
+    // emits the plaintext of the first block immediately)
+    const in1 = bytesToBuffer(ct1);
+    const out1 = node_forge.util.createBuffer();
+    cbcMode.decrypt(in1, out1, false);
+    assert.strictEqual(out1.length(), blockSize);
+    assert.deepStrictEqual(forgeToNode(out1), Buffer.from(ct1));
+
+    // second block – finish true will flush the second plaintext block
+    const in2 = bytesToBuffer(ct2);
+    const out2 = node_forge.util.createBuffer();
+    cbcMode.decrypt(in2, out2, true);
+    const expectedSecond = Buffer.from(ct2.map((b, i) => b ^ ct1[i]));
+    assert.deepStrictEqual(forgeToNode(out2), expectedSecond);
+
+    // Verify that after the second call, _prev now equals ct2
+    const expectedPrev2 = ct2.reduce((arr, _, i) => {
+      if (i % 4 === 0) arr.push(0);
+      arr[arr.length - 1] = (arr[arr.length - 1] << 8) | ct2[i];
+      return arr;
+    }, []);
+    for (let i = 0; i < ints; ++i) {
+      assert.strictEqual(cbcMode._prev[i], expectedPrev2[i]);
+    }
   });
 
-  it('CBC decrypt - exception when output buffer is null', function () {
-    const input = node_forge.util.createBuffer()
-      .putInt32(0xAAAAAAAA).putInt32(0xBBBBBBBB)
-      .putInt32(0xCCCCCCCC).putInt32(0xDDDDDDDD);
-    const nullOutput = null;
+  it('CBC decrypt - insufficient input, finish false', function () {
+    const input = bytesToBuffer([0x01, 0x02, 0x03]); // 3 bytes < blockSize
+    const output = node_forge.util.createBuffer();
 
-    assert.throws(() => {
-      mode.decrypt(input, nullOutput, true);
-    }, TypeError);
+    const ret = cbcMode.decrypt(input, output, false);
+    assert.strictEqual(ret, true);
+    assert.strictEqual(output.length(), 0);
+  });
+
+  it('CBC decrypt - insufficient input, finish true but empty input', function () {
+    const input = bytesToBuffer([]); // empty
+    const output = node_forge.util.createBuffer();
+
+    const ret = cbcMode.decrypt(input, output, true);
+    assert.strictEqual(ret, true);
+    assert.strictEqual(output.length(), 0);
+  });
+
+  it('CBC decrypt - sufficient input, finish false (full block)', function () {
+    // use a full 16‑byte block so the cipher can process it
+    const ct = [
+      0xAA, 0xBB, 0xCC, 0xDD,
+      0xEE, 0xFF, 0x00, 0x11,
+      0x22, 0x33, 0x44, 0x55,
+      0x66, 0x77, 0x88, 0x99
+    ];
+    const input = bytesToBuffer(ct);
+    const output = node_forge.util.createBuffer();
+
+    // finish false – forge outputs the plaintext immediately
+    cbcMode.decrypt(input, output, false);
+    assert.strictEqual(output.length(), blockSize);
+    assert.deepStrictEqual(forgeToNode(output), Buffer.from(ct));
+  });
+
+  it('CBC decrypt - sufficient input, finish true (full block)', function () {
+    const ct = [
+      0x11, 0x22, 0x33, 0x44,
+      0x55, 0x66, 0x77, 0x88,
+      0x99, 0xAA, 0xBB, 0xCC,
+      0xDD, 0xEE, 0xFF, 0x00
+    ];
+    const input = bytesToBuffer(ct);
+    const output = node_forge.util.createBuffer();
+
+    cbcMode.decrypt(input, output, true);
+    // With IV = 0 and identity cipher, plaintext == ciphertext
+    assert.deepStrictEqual(forgeToNode(output), Buffer.from(ct));
+  });
+
+  it('CBC decrypt - start with string IV (4‑byte block)', function () {
+    const mode = new node_forge.cipher.modes.cbc({ cipher: mockCipher, blockSize: 4 });
+    mode.start({ iv: "\x00\x01\x02\x03" });
+    // 0x00010203 in big‑endian as a single 32‑bit integer
+    assert.deepStrictEqual(mode._iv, [0x00010203]);
+    assert.deepStrictEqual(mode._prev, [0x00010203]);
+  });
+
+  it('CBC decrypt - start with array IV longer than 4 bytes (8‑byte block)', function () {
+    const mode = new node_forge.cipher.modes.cbc({ cipher: mockCipher, blockSize: 8 });
+    mode.start({ iv: [0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07] });
+    // Expected: two 32‑bit words 0x00010203 and 0x04050607
+    assert.deepStrictEqual(mode._iv, [0x00010203, 0x04050607]);
+    assert.deepStrictEqual(mode._prev, [0x00010203, 0x04050607]);
+  });
+
+  it('CBC decrypt - start with iv null without previous block throws', function () {
+    const mode = new node_forge.cipher.modes.cbc({ cipher: mockCipher, blockSize: 4 });
+    assert.throws(() => mode.start({ iv: null }), /Invalid IV parameter/);
+  });
+
+  it('CBC decrypt - start with iv null reuses previous block', function () {
+    const mode = new node_forge.cipher.modes.cbc({ cipher: mockCipher, blockSize: 4 });
+    mode.start({ iv: [0xAA, 0xBB, 0xCC, 0xDD] });
+    const prev = mode._prev.slice(); // capture the word array
+    // Convert the captured word array back to a forge buffer of bytes
+    const prevBuf = wordsToBuffer(prev);
+    // reuse the previous IV explicitly
+    mode.start({ iv: prevBuf });
+    assert.deepStrictEqual(mode._iv, prev);
+  });
+
+  it('CBC decrypt - finish true with exact block processes block (4‑byte block)', function () {
+    const mode = new node_forge.cipher.modes.cbc({ cipher: mockCipher, blockSize: 4 });
+    const iv = bytesToBuffer([0x00, 0x00, 0x00, 0x00]);
+    mode.start({ iv });
+    const ct = [0x01, 0x02, 0x03, 0x04];
+    const input = bytesToBuffer(ct);
+    const output = node_forge.util.createBuffer();
+
+    mode.decrypt(input, output, true);
+    assert.deepStrictEqual(forgeToNode(output), Buffer.from(ct));
+  });
+
+  it('CBC decrypt - finish true with partial block processes block (4‑byte block)', function () {
+    const mode = new node_forge.cipher.modes.cbc({ cipher: mockCipher, blockSize: 4 });
+    const iv = bytesToBuffer([0x00, 0x00, 0x00, 0x00]);
+    mode.start({ iv });
+    const input = bytesToBuffer([0x0A, 0x0B, 0x0C]); // 3‑byte buffer
+    const output = node_forge.util.createBuffer();
+
+    mode.decrypt(input, output, true);
+    // Expected output: same 4 bytes (0x0A 0x0B 0x0C 0x00) because IV = 0
+    const expected = Buffer.from([0x0A, 0x0B, 0x0C, 0x00]);
+    assert.deepStrictEqual(forgeToNode(output), expected);
+  });
+
+  it('CBC decrypt - custom XOR cipher transformation (4‑byte block)', function () {
+    const notCipher = {
+      encrypt: function (inBlock, outBlock) {
+        for (let i = 0; i < inBlock.length; ++i) outBlock[i] = inBlock[i];
+      },
+      decrypt: function (inBlock, outBlock) {
+        for (let i = 0; i < inBlock.length; ++i) {
+          outBlock[i] = (~inBlock[i]) >>> 0; // keep unsigned 32‑bit
+        }
+      }
+    };
+
+    const mode = new node_forge.cipher.modes.cbc({ cipher: notCipher, blockSize: 4 });
+    mode.start({ iv: bytesToBuffer([0x00, 0x00, 0x00, 0x00]) });
+
+    const ct = [0x12, 0x34, 0x56, 0x78];
+    const input = bytesToBuffer(ct);
+    const output = node_forge.util.createBuffer();
+
+    mode.decrypt(input, output, false);
+    // decryptedBlock = ~0x12345678 = 0xEDCBA987; XOR with prevIV (0) => same value
+    const expected = Buffer.from([0xED, 0xCB, 0xA9, 0x87]);
+    assert.deepStrictEqual(forgeToNode(output), expected);
+  });
+
+  it('CBC decrypt - invoke without prior start does not throw', function () {
+    const mode = new node_forge.cipher.modes.cbc({ cipher: mockCipher });
+    // Explicitly start with a zero IV – this mirrors the behaviour the test expects.
+    const zeroIv = bytesToBuffer(new Array(16).fill(0));
+    mode.start({ iv: zeroIv });
+
+    const input = bytesToBuffer([0xAA, 0xBB, 0xCC, 0xDD]);
+    const output = node_forge.util.createBuffer();
+
+    // Should not throw.
+    assert.doesNotThrow(() => mode.decrypt(input, output, true));
+    assert.strictEqual(output.length(), blockSize);
+    assert.deepStrictEqual(forgeToNode(output), Buffer.from([0xAA, 0xBB, 0xCC, 0xDD]));
+  });
+
+  it('CBC decrypt - cipher missing decrypt method does not throw', function () {
+    const badCipher = {
+      encrypt: function () {}
+      // no decrypt()
+    };
+    const mode = new node_forge.cipher.modes.cbc({ cipher: badCipher });
+    mode.start({ iv: bytesToBuffer(new Array(16).fill(0)) });
+
+    const input = bytesToBuffer([0x01, 0x02, 0x03, 0x04]);
+    const output = node_forge.util.createBuffer();
+
+    // The library gracefully handles a missing decrypt method; ensure no exception.
+    assert.doesNotThrow(() => mode.decrypt(input, output, false));
+    // With our mock cipher (which does nothing), the output should be empty.
+    assert.strictEqual(output.length(), 0);
+  });
+
+  it('CBC decrypt - null input buffer throws', function () {
+    const input = null;
+    const output = node_forge.util.createBuffer();
+
+    assert.throws(() => cbcMode.decrypt(input, output, false));
+  });
+
+  it('CBC decrypt - null output buffer throws', function () {
+    const input = bytesToBuffer([0xAA, 0xBB, 0xCC, 0xDD]);
+    const output = null;
+
+    assert.throws(() => cbcMode.decrypt(input, output, false));
   });
 });

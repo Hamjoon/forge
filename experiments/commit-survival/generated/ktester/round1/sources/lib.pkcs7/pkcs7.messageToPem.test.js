@@ -2,63 +2,67 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('pkcs7.messageToPem', function () {
-  // The PKCS#7 message object that will be reused in the tests
-  let signedMsg;
+  let signedMsg; // the PKCS#7 SignedData message used in the tests
 
-  // Create a minimal SignedData message once for the whole suite.
-  // No signers or content are added – this is sufficient for the
-  // `messageToPem` implementation to generate a PEM block.
+  // -------------------------------------------------------------------------
+  // Setup a simple SignedData message once for the whole suite.
+  // -------------------------------------------------------------------------
   before(function () {
-    signedMsg = node_forge.pkcs7.createSignedData();
+    // Create a SignedData message and give it some plain text content.
+    const p7 = node_forge.pkcs7;
+    signedMsg = p7.createSignedData();
+    signedMsg.content = 'Hello Forge PKCS#7!';
+
+    // No signing is required for the PEM‑encoding tests; the object’s
+    // `toAsn1` method will still produce a valid ASN.1 structure.
   });
 
-  after(function () {
-    // Clean up reference.
-    signedMsg = null;
-  });
+  // No per‑test setup needed, but the hooks are kept for completeness.
+  beforeEach(function () { });
+  afterEach(function () { });
+  after(function () { });
 
-  it('should return a PEM string with PKCS7 header/footer', function () {
-    const pem = node_forge.pkcs7.messageToPem(signedMsg);
-    // Decode the PEM to inspect its components.
+  // -------------------------------------------------------------------------
+  // Test the default behaviour (no maxline supplied).
+  // -------------------------------------------------------------------------
+  it('should encode a SignedData message to PEM with default line length', function () {
+    const p7 = node_forge.pkcs7;
+    const pem = p7.messageToPem(signedMsg);
+
+    // PEM must be a non‑empty string.
+    assert.ok(typeof pem === 'string' && pem.length > 0, 'PEM output is a string');
+
+    // Verify PEM header/footer.
+    // Split on LF and trim possible CR characters.
+    const lines = pem.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+    assert.strictEqual(lines[0], '-----BEGIN PKCS7-----', 'PEM header is correct');
+    assert.strictEqual(lines[lines.length - 1], '-----END PKCS7-----', 'PEM footer is correct');
+
+    // Decode the PEM and ensure the type is PKCS7.
     const decoded = node_forge.pem.decode(pem);
-    assert.ok(Array.isArray(decoded), 'pem.decode should return an array');
-    assert.strictEqual(decoded.length, 1, 'exactly one PEM block expected');
-    const block = decoded[0];
-    assert.strictEqual(block.type, 'PKCS7', 'PEM block type must be PKCS7');
-    assert.ok(typeof block.body === 'string' && block.body.length > 0,
-      'PEM block body must be non‑empty');
+    assert.strictEqual(decoded.length, 1, 'Exactly one PEM block decoded');
+    assert.strictEqual(decoded[0].type, 'PKCS7', 'Decoded PEM block type is PKCS7');
   });
 
-  it('should respect the maxline option when formatting PEM', function () {
-    const maxLine = 10; // force short lines
-    const pem = node_forge.pkcs7.messageToPem(signedMsg, maxLine);
-    const rawLines = pem.split('\n').filter(l => l.length > 0);
-    // The first and last lines are the header/footer; skip them.
-    const contentLines = rawLines.slice(1, -1);
-    // Every content line should be <= maxLine characters (ignoring possible '\r').
-    for (const rawLine of contentLines) {
-      const line = rawLine.replace(/\r$/, ''); // strip trailing CR if present
-      assert.ok(line.length <= maxLine,
-        `PEM line length ${line.length} exceeds maxline ${maxLine}`);
-    }
-    // Also ensure the header/footer are still correct (ignore trailing CR).
-    const header = rawLines[0].replace(/\r$/, '');
-    const footer = rawLines[rawLines.length - 1].replace(/\r$/, '');
-    assert.strictEqual(header, '-----BEGIN PKCS7-----');
-    assert.strictEqual(footer, '-----END PKCS7-----');
-  });
+  // -------------------------------------------------------------------------
+  // Test that the optional maxline argument limits line length.
+  // -------------------------------------------------------------------------
+  it('should respect the maxline argument when encoding PEM', function () {
+    const p7 = node_forge.pkcs7;
+    const maxLine = 10; // very small to make the test obvious
+    const pem = p7.messageToPem(signedMsg, maxLine);
 
-  it('should be reversible via messageFromPem', function () {
-    const pem = node_forge.pkcs7.messageToPem(signedMsg);
-    const roundTripMsg = node_forge.pkcs7.messageFromPem(pem);
-    // The round‑tripped object should be a PKCS#7 message with the same type.
-    assert.strictEqual(roundTripMsg.type, signedMsg.type,
-      'Round‑tripped message type should match original');
-    // For an empty SignedData message, the signer list should be empty.
-    assert.deepStrictEqual(roundTripMsg.signers, [],
-      'Signers array should be empty for the minimal message');
-  });
+    // Split on LF, trim CR, and discard empty lines.
+    const lines = pem.split('\n')
+      .map(l => l.replace('\r', '').trim())
+      .filter(l => l.length > 0);
 
-  // Note: The original edge‑case test referenced an undefined variable `tc`.
-  // It has been removed because no test case data was provided.
+    // Remove header and footer.
+    const bodyLines = lines.slice(1, -1);
+
+    bodyLines.forEach((line, idx) => {
+      // The last body line may be shorter than maxLine; all others must not exceed it.
+      assert.ok(line.length <= maxLine, `Line ${idx + 1} exceeds maxline`);
+    });
+  });
 });

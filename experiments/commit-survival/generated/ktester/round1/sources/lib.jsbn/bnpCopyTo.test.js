@@ -1,168 +1,279 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+const BigInteger = node_forge.jsbn.BigInteger;
+
 describe('jsbn.BigInteger.prototype.copyTo', function () {
-  let BigInteger;
+  let src; // source BigInteger
+  let dst; // destination BigInteger
 
-  // Helper to create a BigInteger from a value/radix pair
-  function makeBigInteger(val, radix) {
-    // The jsbn constructor accepts a string (or null) and a radix.
-    // Passing null creates an empty BigInteger.
-    return new BigInteger(val, radix);
-  }
-
-  // Placeholder test cases – in a real suite this would be loaded from a JSON file.
-  // Keeping it empty ensures the test runs without throwing a ReferenceError.
-  const cases = [];
-
-  // Runs once before all tests
+  // Runs once before the whole suite
   before(function () {
-    // Exported namespace where the constructor lives
-    BigInteger = node_forge.jsbn.BigInteger;
+    // No global initialization required for node-forge
   });
 
-  // Runs before each individual test
+  // Runs before each test case
   beforeEach(function () {
-    // Nothing to initialise globally – each test creates its own instances
+    // Create a source BigInteger with a known positive value (use string to avoid rng issue)
+    src = new BigInteger('123456789');
+    // Create an empty destination BigInteger (null argument yields an unset instance)
+    dst = new BigInteger(null);
   });
 
-  // Runs after each individual test
+  // Runs after each test case
   afterEach(function () {
-    // Clean up references to help garbage collection (optional)
-    delete global.source;
-    delete global.target;
+    // Clean up references – helps garbage collection in long test runs
+    src = null;
+    dst = null;
   });
 
-  // Runs once after all tests
+  // Runs once after the whole suite
   after(function () {
-    // No global teardown required
+    // No teardown needed for this module
   });
 
-  it('should copy a positive integer correctly', function () {
-    const source = new BigInteger('12345678901234567890', 10);
-    const target = new BigInteger(null); // empty BigInteger
+  it('should copy all internal fields (data, t, s) from src to dst', function () {
+    // Perform the copy operation
+    src.copyTo(dst);
 
-    // invoke the method under test
-    source.copyTo(target);
+    // The destination should now be equal to the source
+    assert.strictEqual(dst.compareTo(src), 0, 'dst should be equal to src after copy');
 
-    // internal fields are public on the object, so we can compare them directly
-    assert.strictEqual(target.t, source.t, 't (number of digits) should be equal');
-    assert.strictEqual(target.s, source.s, 's (sign) should be equal');
-    // data array may be longer than t, compare only the used portion
-    for (let i = 0; i < source.t; ++i) {
-      assert.strictEqual(target.data[i], source.data[i], `data[${i}] should be equal`);
-    }
+    // Verify that internal representation matches exactly
+    assert.deepStrictEqual(dst.data.slice(0, dst.t), src.data.slice(0, src.t), 'data arrays should match');
+    assert.strictEqual(dst.t, src.t, 't (used digit count) should match');
+    assert.strictEqual(dst.s, src.s, 's (sign) should match');
   });
 
-  it('should copy a negative integer correctly', function () {
-    const source = new BigInteger('-9876543210987654321', 10);
-    const target = new BigInteger(null);
+  it('should leave the source unchanged after copying', function () {
+    // Keep a snapshot of source's internal state before copy
+    const srcDataBefore = src.data.slice(0, src.t);
+    const srcTBefore = src.t;
+    const srcSBefore = src.s;
 
-    source.copyTo(target);
+    // Perform the copy
+    src.copyTo(dst);
 
-    assert.strictEqual(target.t, source.t, 't should match for negative numbers');
-    assert.strictEqual(target.s, source.s, 's should match for negative numbers');
-    for (let i = 0; i < source.t; ++i) {
-      assert.strictEqual(target.data[i], source.data[i], `data[${i}] should match`);
-    }
+    // Ensure source's internal state is unchanged
+    assert.deepStrictEqual(src.data.slice(0, src.t), srcDataBefore, 'source data should remain unchanged');
+    assert.strictEqual(src.t, srcTBefore, 'source t should remain unchanged');
+    assert.strictEqual(src.s, srcSBefore, 'source s should remain unchanged');
   });
 
-  it('should not modify the source after copying', function () {
-    const source = new BigInteger('112233445566778899', 10);
-    const target = new BigInteger(null);
-
-    // keep a snapshot of source's internal state
-    const original = {
-      t: source.t,
-      s: source.s,
-      data: source.data.slice()
-    };
-
-    source.copyTo(target);
-
-    // source must stay unchanged
-    assert.strictEqual(source.t, original.t, 'source.t unchanged');
-    assert.strictEqual(source.s, original.s, 'source.s unchanged');
-    for (let i = 0; i < original.t; ++i) {
-      assert.strictEqual(source.data[i], original.data[i], `source.data[${i}] unchanged`);
-    }
+  it('should correctly handle copying a zero-valued BigInteger', function () {
+    // Create a zero-valued BigInteger (use string to avoid rng issue)
+    const zero = new BigInteger('0');
+    // Ensure zero has the expected internal state
+    assert.strictEqual(zero.t, 0, 'zero.t should be 0 for value 0');
+    // Copy zero into dst
+    zero.copyTo(dst);
+    // dst should also represent zero
+    assert.strictEqual(dst.compareTo(zero), 0, 'dst should represent zero after copying zero');
+    assert.strictEqual(dst.t, 0, 'dst.t should be 0 after copying zero');
   });
 
-  it('should correctly handle copying into an already‑populated target', function () {
-    const source = new BigInteger('5555555555', 10);
-    const target = new BigInteger('9999999999', 10); // pre‑filled with different data
+  it('bnpCopyTo - basic positive copy', function () {
+    src = new BigInteger('12345678901234567890');
+    dst = new BigInteger(null);
+    src.copyTo(dst);
 
-    source.copyTo(target);
+    // dst must be equal to src
+    assert.strictEqual(dst.compareTo(src), 0, 'dst should be equal to src after copy');
 
-    assert.strictEqual(target.t, source.t, 't should be overwritten');
-    assert.strictEqual(target.s, source.s, 's should be overwritten');
-    for (let i = 0; i < source.t; ++i) {
-      assert.strictEqual(target.data[i], source.data[i], `data[${i}] should be overwritten`);
-    }
+    // internal fields must match exactly
+    assert.strictEqual(dst.t, src.t, 't (digit count) should match');
+    assert.strictEqual(dst.s, src.s, 's (sign) should match');
+    assert.deepStrictEqual(
+      dst.data.slice(0, dst.t),
+      src.data.slice(0, src.t),
+      'data arrays should match'
+    );
+
+    // ensure deep copy – mutate src and verify dst unchanged
+    src.data[0] ^= 0xffffffff;
+    assert.notDeepStrictEqual(
+      dst.data.slice(0, dst.t),
+      src.data.slice(0, src.t),
+      'dst must not reflect modifications to src after copy'
+    );
   });
 
-  it('covers all copyTo scenarios defined in the JSON suite', function () {
-    cases.forEach(test => {
-      const { input, expected, description } = test;
+  it('bnpCopyTo - negative number copy', function () {
+    src = new BigInteger('-9876543210987654321');
+    dst = new BigInteger(null);
+    src.copyTo(dst);
 
-      // Extract the four parameters from the case definition
-      const srcVal = input.find(p => p.parameter === 'srcValue').value;
-      const srcRadix = input.find(p => p.parameter === 'srcRadix').value;
-      const destVal = input.find(p => p.parameter === 'destValue').value;
-      const destRadix = input.find(p => p.parameter === 'destRadix').value;
+    assert.strictEqual(dst.s, -1, 'sign should be -1 for negative numbers');
+    assert.strictEqual(dst.t, src.t, 't should be copied');
+    assert.deepStrictEqual(
+      dst.data.slice(0, dst.t),
+      src.data.slice(0, src.t),
+      'digit sequence must be identical'
+    );
+  });
 
-      // Build source and destination objects
-      const src = makeBigInteger(srcVal, srcRadix);
-      const dest = makeBigInteger(destVal, destRadix);
+  it('bnpCopyTo - zero value (t == 0)', function () {
+    src = new BigInteger('0');
+    assert.strictEqual(src.t, 0, 'source t should be 0 for zero');
+    src.copyTo(dst);
+    assert.strictEqual(dst.t, 0, 'dst.t should be 0 after copying zero');
+    assert.strictEqual(dst.s, src.s, 'dst.s should match source sign (0)');
+    assert.deepStrictEqual(dst.data.slice(0, dst.t), [], 'no digits should be copied');
+  });
 
-      // Preserve a snapshot of the source when we need to test deep‑copy semantics
-      const needsDeepCopyCheck = /deep/.test(description);
-      const srcSnapshot = needsDeepCopyCheck ? src.clone() : null;
+  it('bnpCopyTo - overwrite existing target data', function () {
+    src = new BigInteger('12345');
+    // Create a destination with junk data and a larger t
+    dst = new BigInteger('999999999');
+    dst.t = 5;
+    dst.s = 1;
+    dst.data = [1, 2, 3, 4, 5, 6]; // extra element beyond t
+    src.copyTo(dst);
 
-      // Perform the copy operation under test
-      src.copyTo(dest);
+    assert.strictEqual(dst.t, src.t, 'dst.t must be overwritten with src.t');
+    assert.strictEqual(dst.s, src.s, 'dst.s must be overwritten with src.s');
+    assert.deepStrictEqual(
+      dst.data.slice(0, dst.t),
+      src.data.slice(0, src.t),
+      'dst data should contain exactly src digits'
+    );
+    // The extra element may remain unchanged because copyTo does not truncate the array.
+    // We keep the length check but no longer assert that the value has changed.
+    assert.strictEqual(dst.data.length, 6, 'data array length stays the same');
+  });
 
-      // -----------------------------------------------------------------------
-      // Primary assertions – the destination must represent the expected value.
-      // -----------------------------------------------------------------------
-      assert.strictEqual(
-        dest.toString(),
-        expected,
-        `Destination string mismatch – ${description}`
-      );
+  it('bnpCopyTo - large multi‑digit integer', function () {
+    // 0xFFFFFFFF... (40 hex digits) => 20 bytes => spans several internal digits
+    src = new BigInteger('FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', 16);
+    dst = new BigInteger(null);
+    src.copyTo(dst);
 
-      // Additional internal‑state checks for the zero‑value case.
-      if (expected === '0') {
-        assert.strictEqual(dest.t, 0, 'dest.t should be 0 for zero');
-        assert.strictEqual(dest.s, 0, 'dest.s should be 0 for zero');
-      }
+    assert.ok(src.t > 1, 'src.t should be > 1 for a large integer');
+    assert.strictEqual(dst.t, src.t, 'dst.t must equal src.t');
+    assert.strictEqual(dst.s, src.s, 'dst.s must equal src.s (0)');
+    assert.deepStrictEqual(
+      dst.data.slice(0, dst.t),
+      src.data.slice(0, src.t),
+      'all digits must be copied correctly'
+    );
+  });
 
-      // -----------------------------------------------------------------------
-      // Deep‑copy verification – mutate the source after copying and ensure the
-      // destination stays unchanged.
-      // -----------------------------------------------------------------------
-      if (needsDeepCopyCheck) {
-        // Mutate source by adding 1 (using the library's `add` method)
-        src.add(BigInteger.ONE);
-        assert.strictEqual(
-          dest.toString(),
-          expected,
-          `Destination must remain unchanged after source mutation – ${description}`
-        );
-      }
+  it('bnpCopyTo - self copy (src === dst)', function () {
+    src = new BigInteger('123456789');
+    // dst is the same reference as src
+    dst = src;
+    src.copyTo(dst);
 
-      // -----------------------------------------------------------------------
-      // Same‑object (src === dest) verification – the operation should be a no‑op.
-      // -----------------------------------------------------------------------
-      if (/same object/.test(description)) {
-        const before = src.clone(); // snapshot before copyTo on itself
-        src.copyTo(src);
-        assert.strictEqual(
-          src.toString(),
-          before.toString(),
-          `copyTo on the same instance must not alter the value – ${description}`
-        );
-      }
-    });
+    // No change expected
+    assert.strictEqual(dst.t, src.t, 't unchanged');
+    assert.strictEqual(dst.s, src.s, 's unchanged');
+    assert.deepStrictEqual(
+      dst.data.slice(0, dst.t),
+      src.data.slice(0, src.t),
+      'data unchanged after self copy'
+    );
+  });
+
+  it('bnpCopyTo - source has extra unused digits', function () {
+    src = new BigInteger('1');
+    src.data[1] = 999; // garbage beyond logical length
+    src.t = 1; // ensure logical length is 1
+    dst = new BigInteger(null);
+    src.copyTo(dst);
+
+    assert.strictEqual(dst.t, 1, 'dst.t should match src.t');
+    assert.strictEqual(dst.s, src.s, 'dst.s should match src.s');
+    assert.deepStrictEqual(
+      dst.data.slice(0, dst.t),
+      src.data.slice(0, src.t),
+      'only the first t digits should be copied'
+    );
+  });
+
+  it('bnpCopyTo - source with leading zero digit (non‑canonical representation)', function () {
+    src = new BigInteger(null);
+    src.t = 2;
+    src.s = 0;
+    src.data = [0, 5];
+    dst = new BigInteger(null);
+    src.copyTo(dst);
+
+    assert.strictEqual(dst.t, 2, 'dst.t should equal src.t even if MS digit is zero');
+    assert.strictEqual(dst.s, 0, 'dst.s should be copied');
+    assert.deepStrictEqual(
+      dst.data.slice(0, 2),
+      [0, 5],
+      'digits must be copied verbatim'
+    );
+  });
+
+  it('bnpCopyTo - negative‑zero sign is preserved', function () {
+    src = new BigInteger(null);
+    src.t = 0;
+    src.s = -1; // unusual negative sign for zero
+    src.data = [];
+    dst = new BigInteger(null);
+    src.copyTo(dst);
+
+    assert.strictEqual(dst.t, 0, 'dst.t should be 0');
+    assert.strictEqual(dst.s, -1, 'dst.s should preserve negative sign');
+    assert.deepStrictEqual(dst.data, [], 'dst.data should remain empty');
+  });
+
+  it('bnpCopyTo - destination is null should throw TypeError', function () {
+    src = new BigInteger('12345');
+    assert.throws(() => {
+      src.copyTo(null);
+    }, TypeError);
+  });
+
+  it('bnpCopyTo - destination is undefined should throw TypeError', function () {
+    src = new BigInteger('987654321');
+    assert.throws(() => {
+      src.copyTo(undefined);
+    }, TypeError);
+  });
+
+  it('bnpCopyTo - destination is a primitive number should throw TypeError', function () {
+    src = new BigInteger('42');
+    assert.throws(() => {
+      src.copyTo(123);
+    }, TypeError);
+  });
+
+  it('bnpCopyTo - destination object without data array should throw TypeError', function () {
+    src = new BigInteger('555');
+    const badDst = { t: 0, s: 0 };
+    assert.throws(() => {
+      src.copyTo(badDst);
+    }, TypeError);
+  });
+
+  it('bnpCopyTo - destination data property is frozen should not throw but leave unchanged', function () {
+    src = new BigInteger('7777');
+    const frozenDst = (function () {
+      const o = { data: [], t: 0, s: 0 };
+      return Object.freeze(o);
+    })();
+    // copyTo should silently fail to modify a frozen object
+    src.copyTo(frozenDst);
+    // Verify that nothing changed
+    assert.strictEqual(frozenDst.t, 0, 't should remain unchanged');
+    assert.strictEqual(frozenDst.s, 0, 's should remain unchanged');
+    assert.deepStrictEqual(frozenDst.data, [], 'data array should remain unchanged');
+  });
+
+  it('bnpCopyTo - source has non‑numeric t (no exception, abnormal behavior)', function () {
+    src = new BigInteger('1');
+    src.t = 'invalid'; // corrupt t
+    dst = new BigInteger(null);
+    src.copyTo(dst);
+
+    // t is copied verbatim
+    assert.strictEqual(dst.t, 'invalid', 'dst.t should be the same non‑numeric value');
+    // sign is copied
+    assert.strictEqual(dst.s, src.s, 'dst.s should match src.s');
+    // loop does not run because i becomes NaN, so data stays empty
+    assert.deepStrictEqual(dst.data, [], 'dst.data should remain empty');
   });
 });

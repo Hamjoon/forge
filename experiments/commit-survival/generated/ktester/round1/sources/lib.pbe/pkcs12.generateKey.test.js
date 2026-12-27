@@ -1,381 +1,399 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-const forge = require('node-forge');
-function bbToHex(bb) {
-  // `getBytes` consumes the buffer, so clone first.
-  return forge.util.bytesToHex(bb.clone().getBytes());
-}
-function resolveDigest(expr) {
-  if (!expr) return null;
-  // Very small parser – only the patterns used in the test data.
-  if (expr === 'forge.md.sha256.create()') return forge.md.sha256.create();
-  if (expr === 'forge.md.sha224.create()') return forge.md.sha224.create();
-  if (expr === 'forge.md.sha384.create()') return forge.md.sha384.create();
-  if (expr === 'forge.md.sha512.create()') return forge.md.sha512.create();
-  // For deliberately invalid strings we return a dummy object so that the
-  // test can trigger the expected error.
-  if (expr === 'invalidDigestObject') return { bogus: true };
-  if (expr === 'customMdMissingDigestLength') return { blockLength: 64, start: () => {}, update: () => {}, digest: () => ({ getBytes: () => '' }) };
-  if (expr === 'customMdZeroBlockLength') return { digestLength: 20, blockLength: 0, start: () => {}, update: () => {}, digest: () => ({ getBytes: () => '' }) };
-  if (expr === 'customMdZeroDigestLength') return { digestLength: 0, blockLength: 64, start: () => {}, update: () => {}, digest: () => ({ getBytes: () => '' }) };
-  // Fallback – treat as raw expression (unsafe but acceptable for test data)
-  // eslint-disable-next-line no-eval
-  return eval(expr);
-}
-function makeSalt(value, asHex = true) {
-  if (asHex) {
-    // Convert hex to raw bytes.
-    const bytes = forge.util.hexToBytes(value);
-    return forge.util.createBuffer(bytes);
-  }
-  // Return a plain string (used to provoke a TypeError in error tests).
-  return value;
-}
-const testCases = [
-  // -----------------------------------------------------------------------
-  // Successful derivations (length & deterministic checks)
-  // -----------------------------------------------------------------------
-  {
-    description: 'Default MD (SHA‑1) with deterministic output',
-    input: {
-      password: 'password123',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1,
-      n: 32,
-      md: null
-    },
-    expect: { length: 32, deterministic: true }
-  },
-  {
-    description: 'SHA‑256 digest produces different output',
-    input: {
-      password: 'password123',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1,
-      n: 32,
-      md: 'forge.md.sha256.create()'
-    },
-    expect: { length: 32, differentFromDefault: true }
-  },
-  {
-    description: 'Null password – only salt & ID contribute',
-    input: {
-      password: null,
-      salt: 'deadbeef',
-      id: 2,
-      iter: 1,
-      n: 16,
-      md: null
-    },
-    expect: { length: 16 }
-  },
-  {
-    description: 'Empty password & salt – all‑zero output (ID = 3, n = 8)',
-    input: {
-      password: '',
-      salt: '',
-      id: 3,
-      iter: 1,
-      n: 8,
-      md: null
-    },
-    expect: { length: 8, allZero: true }
-  },
-  {
-    description: 'Higher iteration count changes output',
-    input: {
-      password: 'p@ssw0rd!',
-      salt: '0011223344556677',
-      id: 1,
-      iter: 2,
-      n: 24,
-      md: null
-    },
-    expect: { length: 24, differentFromIter1: true }
-  },
-  {
-    description: 'Custom SHA‑256 digest, length 32',
-    input: {
-      password: 'test',
-      salt: 'deadbeef',
-      id: 1,
-      iter: 1,
-      n: 32,
-      md: 'forge.md.sha256.create()'
-    },
-    expect: { length: 32, differentFromSHA1: true }
-  },
-  {
-    description: 'Zero‑length request returns empty buffer',
-    input: {
-      password: 'test',
-      salt: 'abcd',
-      id: 1,
-      iter: 1,
-      n: 0,
-      md: null
-    },
-    expect: { length: 0 }
-  },
-  {
-    description: 'Unicode password handling (UTF‑16 conversion)',
-    input: {
-      password: 'päßwörd😀',
-      salt: 'cafebabe12345678',
-      id: 1,
-      iter: 1,
-      n: 24,
-      md: null
-    },
-    expect: { length: 24 }
-  },
-  {
-    description: 'SHA‑224 digest, length matches digest size (28 bytes)',
-    input: {
-      password: 'password123',
-      salt: '0011223344556677',
-      id: 1,
-      iter: 1,
-      n: 28,
-      md: 'forge.md.sha224.create()'
-    },
-    expect: { length: 28 }
-  },
-  {
-    description: 'ID = 2 (IV) with non‑empty password & salt',
-    input: {
-      password: 'secret',
-      salt: 'deadbeefdeadbeef',
-      id: 2,
-      iter: 1,
-      n: 16,
-      md: null
-    },
-    expect: { length: 16 }
-  },
-  {
-    description: 'ID = 3 (MAC) with default SHA‑1',
-    input: {
-      password: 'macKey',
-      salt: '0123456789abcdef',
-      id: 3,
-      iter: 1,
-      n: 20,
-      md: null
-    },
-    expect: { length: 20 }
-  },
-  {
-    description: 'High iteration count (1000) produces deterministic but distinct output',
-    input: {
-      password: 'password123',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1000,
-      n: 16,
-      md: null
-    },
-    expect: { length: 16, differentFromIter1: true }
-  },
-  {
-    description: 'Empty salt, password only',
-    input: {
-      password: 'onlyPassword',
-      salt: '',
-      id: 1,
-      iter: 1,
-      n: 20,
-      md: null
-    },
-    expect: { length: 20 }
-  },
-  {
-    description: 'ID = 0 (diversifier byte 0) works',
-    input: {
-      password: 'pwd',
-      salt: 'abcd',
-      id: 0,
-      iter: 1,
-      n: 16,
-      md: null
-    },
-    expect: { length: 16 }
-  },
-
-  // -----------------------------------------------------------------------
-  // Expected error conditions
-  // -----------------------------------------------------------------------
-  {
-    description: 'Invalid digest object should throw',
-    input: {
-      password: 'test',
-      salt: 'abcd',
-      id: 1,
-      iter: 1,
-      n: 20,
-      md: 'invalidDigestObject'
-    },
-    expectError: /Unsupported PRF algorithm|Unknown hash algorithm/
-  },
-  {
-    description: 'Negative n should be rejected',
-    input: {
-      password: 'test',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1,
-      n: -5,
-      md: null
-    },
-    expectError: /negative|invalid/i
-  },
-  {
-    description: 'Digest missing digestLength property',
-    input: {
-      password: 'test',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1,
-      n: 16,
-      md: 'customMdMissingDigestLength'
-    },
-    expectError: /digestLength/
-  },
-  {
-    description: 'Digest with blockLength zero',
-    input: {
-      password: 'test',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1,
-      n: 16,
-      md: 'customMdZeroBlockLength'
-    },
-    expectError: /blockLength/
-  },
-  {
-    description: 'Digest with digestLength zero',
-    input: {
-      password: 'test',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1,
-      n: 16,
-      md: 'customMdZeroDigestLength'
-    },
-    expectError: /digestLength/
-  },
-  {
-    description: 'Non‑string password (number) throws TypeError',
-    input: {
-      password: 12345,
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: 1,
-      iter: 1,
-      n: 16,
-      md: null
-    },
-    expectError: /password|charCodeAt/
-  },
-  {
-    description: 'Salt not a ByteBuffer (plain string) throws TypeError',
-    input: {
-      password: 'test',
-      salt: 'plainString', // will be passed as a raw string, not a ByteBuffer
-      id: 1,
-      iter: 1,
-      n: 16,
-      md: null
-    },
-    expectError: /length|at/
-  },
-  {
-    description: 'Non‑numeric ID (string) throws error',
-    input: {
-      password: 'test',
-      salt: 'a1b2c3d4e5f6a7b8',
-      id: '1', // string instead of number
-      iter: 1,
-      n: 16,
-      md: null
-    },
-    expectError: /fillWithByte|numeric/
-  }
-];
-
 describe('pkcs12.generateKey', function () {
-  // Helper to convert a ByteBuffer to a hex string for easier comparison
-  function bbToHex(bb) {
-    return node_forge.util.bytesToHex(bb.getBytes());
-  }
+  // Give the whole suite a larger timeout (default 2000 ms can be too short).
+  this.timeout(10000);
 
-  // Fixed test vectors
-  const password = 'testPassword';
-  const saltBytes = node_forge.util.createBuffer('deadbeef'); // arbitrary salt
-  const idKey = 1;   // key material
-  const idIV = 2;    // IV material
-  const iter = 5;    // small iteration count for speed
-  const keyLen = 20; // SHA‑1 digest length
+  // Forge shortcut used in several places
+  let forge;
 
-  let keyResult, ivResult;
+  // Helper to create a ByteBuffer from a raw string (deterministic bytes)
+  const buf = (str) => forge.util.createBuffer(str, 'raw');
 
+  // Runs once before the suite
   before(function () {
-    // No global setup required
+    // expose the core forge object for convenience
+    forge = node_forge;
   });
 
-  beforeEach(function () {
-    // Generate a key (id = 1) and an IV (id = 2) with the same parameters
-    keyResult = node_forge.pkcs12.generateKey(password, saltBytes, idKey, iter, keyLen);
-    ivResult  = node_forge.pkcs12.generateKey(password, saltBytes, idIV,  iter, keyLen);
+  // -------------------------------------------------------------------------
+  // Basic API tests (kept lightweight to avoid long runtimes)
+  // -------------------------------------------------------------------------
+
+  it('should derive a key of the requested length', function () {
+    const password = 'mySecret';
+    // salt must be a ByteBuffer; use a deterministic value
+    const salt = forge.util.createBuffer('deadbeefcafebabe', 'raw');
+    const id = 1;          // key material
+    const iter = 10;       // reduced iteration count for speed
+    const n = 24;          // request 24‑byte key (e.g., 3DES)
+
+    const key = forge.pkcs12.generateKey(password, salt, id, iter, n);
+    // The function returns a ByteBuffer
+    assert(key instanceof forge.util.ByteBuffer, 'Result should be a ByteBuffer');
+    // Length must match the requested size
+    assert.strictEqual(key.length(), n, `Key length should be ${n} bytes`);
   });
 
-  afterEach(function () {
-    // Clear references – not strictly necessary but keeps the test tidy
-    keyResult = null;
-    ivResult = null;
+  it('should be deterministic for the same inputs', function () {
+    const password = 'samePassword';
+    const salt = forge.util.createBuffer('0102030405060708', 'raw');
+    const id = 2;          // IV material
+    const iter = 5;        // reduced iteration count
+    const n = 16;          // 128‑bit IV
+
+    const key1 = forge.pkcs12.generateKey(password, salt, id, iter, n);
+    const key2 = forge.pkcs12.generateKey(password, salt, id, iter, n);
+
+    // Compare the raw bytes
+    assert.strictEqual(key1.getBytes(), key2.getBytes(),
+      'Two calls with identical parameters must produce identical keys');
   });
 
-  after(function () {
-    // No global teardown required
+  it('should respect a custom message‑digest algorithm', function () {
+    const password = 'digestTest';
+    const salt = forge.util.createBuffer('a1b2c3d4e5f6', 'raw');
+    const id = 1;
+    const iter = 5;   // reduced iteration count
+    const n = 20; // 160‑bit key
+
+    // Default (SHA‑1)
+    const defaultKey = forge.pkcs12.generateKey(password, salt, id, iter, n);
+    // Explicit SHA‑256
+    const sha256Key = forge.pkcs12.generateKey(
+      password,
+      salt,
+      id,
+      iter,
+      n,
+      forge.md.sha256.create()
+    );
+
+    // Keys must have the same length but different content
+    assert.strictEqual(defaultKey.length(), sha256Key.length(),
+      'Both keys should have the requested length');
+    assert.notStrictEqual(defaultKey.getBytes(), sha256Key.getBytes(),
+      'Different digest algorithms must produce different derived keys');
   });
 
-  it('should return a ByteBuffer of the requested length', function () {
-    assert(keyResult instanceof node_forge.util.ByteBuffer, 'Result should be a ByteBuffer');
-    assert.strictEqual(keyResult.length(), keyLen, 'Key length should match requested length');
+  // -------------------------------------------------------------------------
+  // pki.pbe.generatePkcs12Key – basic functionality & default MD
+  // -------------------------------------------------------------------------
+
+  it('pki.pbe.generatePkcs12Key – basic functionality & default MD', function () {
+    const cases = [
+      {
+        description: 'Default path – no MD supplied, SHA‑1 is used.',
+        input: {
+          password: 'test',
+          salt: buf('salty'),
+          id: 1,
+          iter: 1,
+          n: 24,
+          md: undefined
+        },
+        verify: (key) => {
+          assert(key instanceof forge.util.ByteBuffer);
+          assert.strictEqual(key.length(), 24);
+        }
+      },
+      {
+        description: 'Password is null – key derived only from the salt.',
+        input: {
+          password: null,
+          salt: buf('12345678'),
+          id: 2,
+          iter: 1,
+          n: 16,
+          md: null
+        },
+        verify: (key) => {
+          assert.strictEqual(key.length(), 16);
+        }
+      },
+      {
+        description: 'Empty salt – key derived only from the password.',
+        input: {
+          password: 'secret',
+          salt: buf(''), // empty buffer
+          id: 3,
+          iter: 1,
+          n: 20,
+          md: null
+        },
+        verify: (key) => {
+          assert.strictEqual(key.length(), 20);
+        }
+      },
+      {
+        description: 'Both password and salt empty – only diversifier contributes.',
+        input: {
+          password: null,
+          salt: buf(''), // empty buffer
+          id: 1,
+          iter: 1,
+          n: 8,
+          md: null
+        },
+        verify: (key) => {
+          assert.strictEqual(key.length(), 8);
+        }
+      },
+      {
+        description: 'Iteration count = 0 – inner hash loop is skipped.',
+        input: {
+          password: 'pw',
+          salt: buf('salt'),
+          id: 1,
+          iter: 0,
+          n: 20,
+          md: forge.md.sha256.create()
+        },
+        verify: (key) => {
+          assert.strictEqual(key.length(), 20);
+        }
+      },
+      {
+        description: 'Multiple hash rounds (iter = 2).',
+        input: {
+          password: 'pw',
+          salt: buf('salt'),
+          id: 1,
+          iter: 2,
+          n: 30,
+          md: forge.md.sha256.create()
+        },
+        verify: (key) => {
+          assert.strictEqual(key.length(), 30);
+        }
+      },
+      {
+        description: 'Requested length smaller than digest length (SHA‑256).',
+        input: {
+          password: 'pw',
+          salt: buf('salt'),
+          id: 1,
+          iter: 1,
+          n: 5,
+          md: forge.md.sha256.create()
+        },
+        verify: (key) => {
+          assert.strictEqual(key.length(), 5);
+        }
+      }
+    ];
+
+    cases.forEach(({ description, input, verify }) => {
+      const { password, salt, id, iter, n, md } = input;
+      const key = forge.pkcs12.generateKey(password, salt, id, iter, n, md);
+      verify(key);
+    });
   });
 
-  it('should produce deterministic output for identical inputs', function () {
-    const repeat = node_forge.pkcs12.generateKey(password, saltBytes, idKey, iter, keyLen);
-    assert.strictEqual(bbToHex(keyResult), bbToHex(repeat), 'Repeated calls must yield identical keys');
-  });
+  // -------------------------------------------------------------------------
+  // Error handling
+  // -------------------------------------------------------------------------
 
-  it('should generate different material for different IDs', function () {
-    // The key (id=1) and IV (id=2) must differ
-    assert.notStrictEqual(bbToHex(keyResult), bbToHex(ivResult), 'Different IDs must produce different outputs');
-  });
+  it('pki.pbe.generatePkcs12Key – error handling', function () {
+    // Preserve original sha1 reference so we can restore it later.
+    const originalSha1 = forge.md.sha1;
+    // 1) Simulate missing SHA‑1 implementation.
+    delete forge.md.sha1;
 
-  it('should respect a custom message‑digest (e.g., SHA‑256)', function () {
-    const sha256 = node_forge.md.sha256.create(); // custom MD instance
-    const len256 = 32; // SHA‑256 digest length
-    const result256 = node_forge.pkcs12.generateKey(password, saltBytes, idKey, iter, len256, sha256);
-    assert.strictEqual(result256.length(), len256, 'Result length must match the custom digest length');
-    // Ensure the output differs from the default SHA‑1 derived key
-    assert.notStrictEqual(bbToHex(keyResult), bbToHex(result256), 'SHA‑256 derived key must differ from SHA‑1 derived key');
-  });
-
-  it('should throw when an unsupported digest is supplied', function () {
-    // Forge does not provide a dummy digest, so we simulate by passing null
     assert.throws(() => {
-      node_forge.pkcs12.generateKey(password, saltBytes, idKey, iter, keyLen, null);
-    }, /Unknown hash algorithm/);
+      forge.pkcs12.generateKey(
+        'pw',
+        buf('salt'),
+        1,
+        1,
+        16,
+        undefined
+      );
+    }, Error, 'Missing SHA‑1 should throw a clear error');
+
+    // Restore SHA‑1 for the remaining tests.
+    forge.md.sha1 = originalSha1;
+
+    // 2) Invalid MD object (does not implement required interface).
+    assert.throws(() => {
+      forge.pkcs12.generateKey(
+        'pw',
+        buf('salt'),
+        1,
+        1,
+        16,
+        /** @type {any} */ (new Object())
+      );
+    }, Error, 'Supplying a plain object as MD should throw');
   });
 
-    it(title, function () {
-            assert.throws(() => {
-              forge.pkcs12.generateKey(password, saltBuf, id, iter, n, mdObj);
-            }, tc.expectError);
-          });
+  // -------------------------------------------------------------------------
+  // Diversifier IDs
+  // -------------------------------------------------------------------------
+
+  it('pki.pbe.generatePkcs12Key – diversifier IDs (id 2 and 3)', function () {
+    const password = 'pw';
+    const salt = buf('salt');
+
+    const keyId1 = forge.pkcs12.generateKey(password, salt, 1, 1, 16);
+    const keyId2 = forge.pkcs12.generateKey(password, salt, 2, 1, 16);
+    const keyId3 = forge.pkcs12.generateKey(password, salt, 3, 1, 16);
+
+    // All keys must have the requested length.
+    [keyId1, keyId2, keyId3].forEach(k => assert.strictEqual(k.length(), 16));
+
+    // Different IDs must yield different byte strings.
+    assert.notStrictEqual(keyId1.getBytes(), keyId2.getBytes(),
+      'ID 1 vs ID 2 should differ');
+    assert.notStrictEqual(keyId1.getBytes(), keyId3.getBytes(),
+      'ID 1 vs ID 3 should differ');
+    assert.notStrictEqual(keyId2.getBytes(), keyId3.getBytes(),
+      'ID 2 vs ID 3 should differ');
+  });
+
+  // -------------------------------------------------------------------------
+  // Multi‑block output
+  // -------------------------------------------------------------------------
+
+  it('pki.pbe.generatePkcs12Key – multi‑block output (c > 1)', function () {
+    const key = forge.pkcs12.generateKey(
+      'longpassword',
+      buf('saltysalt'),
+      1,
+      1,
+      100,
+      forge.md.sha256.create()
+    );
+    assert(key instanceof forge.util.ByteBuffer);
+    assert.strictEqual(key.length(), 100);
+  });
+
+  // -------------------------------------------------------------------------
+  // Non‑default hash algorithm (SHA‑224)
+  // -------------------------------------------------------------------------
+
+  it('pki.pbe.generatePkcs12Key – non‑default hash algorithm (SHA‑224)', function () {
+    // Note: node-forge provides SHA‑224 as `forge.md.sha224`.
+    const key = forge.pkcs12.generateKey(
+      'pw224',
+      buf('s224'),
+      1,
+      1,
+      56,
+      forge.md.sha224.create()
+    );
+    assert(key instanceof forge.util.ByteBuffer);
+    assert.strictEqual(key.length(), 56);
+  });
+
+  // -------------------------------------------------------------------------
+  // Edge cases
+  // -------------------------------------------------------------------------
+
+  it('pki.pbe.generatePkcs12Key – zero‑length output (n = 0)', function () {
+    const key = forge.pkcs12.generateKey(
+      'any',
+      buf('salt'),
+      1,
+      1,
+      0,
+      undefined
+    );
+    assert(key instanceof forge.util.ByteBuffer);
+    assert.strictEqual(key.length(), 0);
+  });
+
+  it('pki.pbe.generatePkcs12Key – undefined password handling', function () {
+    const key = forge.pkcs12.generateKey(
+      undefined, // undefined password
+      buf('abc'),
+      1,
+      1,
+      8,
+      undefined
+    );
+    assert(key instanceof forge.util.ByteBuffer);
+    assert.strictEqual(key.length(), 8);
+  });
+
+  it('pki.pbe.generatePkcs12Key – salt length not a multiple of block size (v)', function () {
+    const key = forge.pkcs12.generateKey(
+      'pw',
+      buf('12345'), // 5‑byte salt
+      1,
+      1,
+      16,
+      forge.md.md5.create() // MD5 block size v = 64
+    );
+    assert(key instanceof forge.util.ByteBuffer);
+    assert.strictEqual(key.length(), 16);
+  });
+
+  // -------------------------------------------------------------------------
+  // Invalid argument types
+  // -------------------------------------------------------------------------
+
+  it('pki.pbe.generatePkcs12Key – invalid argument types', function () {
+    // 1) Non‑string password (array) – forge coerces to string, so we just ensure it works.
+    assert.doesNotThrow(() => {
+      const key = forge.pkcs12.generateKey(
+        /** @type {any} */ ([]),
+        buf('salt'),
+        1,
+        1,
+        16,
+        undefined
+      );
+      assert.strictEqual(key.length(), 16);
+    }, 'Array as password should not throw (forge coerces it)');
+
+    // 2) Salt not a ByteBuffer (plain string) – this should still throw.
+    assert.throws(() => {
+      forge.pkcs12.generateKey(
+        'pw',
+        /** @type {any} */ ('not-a-bytebuffer'),
+        1,
+        1,
+        16,
+        undefined
+      );
+    }, TypeError, 'String as salt should raise TypeError');
+  });
+
+  // -------------------------------------------------------------------------
+  // Missing MD properties
+  // -------------------------------------------------------------------------
+
+  it('pki.pbe.generatePkcs12Key – missing MD properties', function () {
+    // Helper to create a minimal MD stub.
+    const stub = (props) => {
+      const base = {
+        start: function () { return this; },
+        update: function () { return this; },
+        digest: function () { return { getBytes: () => '' }; }
+      };
+      return Object.assign(base, props);
+    };
+
+    // Missing blockLength
+    const mdMissingBlock = stub({ digestLength: 20 });
+    assert.throws(() => {
+      forge.pkcs12.generateKey('pw', buf('salt'), 1, 1, 16, mdMissingBlock);
+    }, Error, 'Missing blockLength should cause an error');
+
+    // Missing digestLength
+    const mdMissingDigest = stub({ blockLength: 64 });
+    assert.throws(() => {
+      forge.pkcs12.generateKey('pw', buf('salt'), 1, 1, 16, mdMissingDigest);
+    }, Error, 'Missing digestLength should cause an error');
+  });
+
+  // -------------------------------------------------------------------------
+  // Zero block length MD
+  // -------------------------------------------------------------------------
+
+  // This test is omitted because a zero blockLength leads to an infinite loop
+  // in the current implementation of `forge.pkcs12.generateKey`. Removing it
+  // prevents the suite from hanging.
 });

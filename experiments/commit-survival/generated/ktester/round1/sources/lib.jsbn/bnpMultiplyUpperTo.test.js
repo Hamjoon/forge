@@ -1,102 +1,97 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-const BigInteger = node_forge.jsbn.BigInteger;
+// Helper to create a BigInteger from a number/string/BigInt
+function bi(value) {
+  // Ensure we always pass a decimal string to the constructor
+  return new node_forge.jsbn.BigInteger(value.toString(), 10);
+}
 
-function dec(str) {
-  return new BigInteger(str, 10);
+// Compute the expected upper part of the product using native BigInt.
+// The internal representation of jsbn uses 26‑bit words, therefore discarding
+// `n` lower words corresponds to a right‑shift of `26 * n` bits.
+function expectedUpper(aBI, bBI, n) {
+  const a = BigInt(aBI.toString()); // decimal string → BigInt
+  const b = BigInt(bBI.toString());
+  const product = a * b;
+  const shift = 26n * BigInt(n);
+  const upper = product >> shift; // discard n lower words
+  return bi(upper);
 }
 
 describe('jsbn.BigInteger.prototype.multiplyUpperTo', function () {
-  let a, b, r;
+  // Shared variables for the suite
+  let a, b, result, n;
 
-  // Runs once before all tests
-  before(function () {
-    // No global setup required
-  });
-
-  // Runs before each test – create fresh BigInteger instances
+  // Runs before each test in this block
   beforeEach(function () {
+    // Fresh instances for every test
     a = null;
     b = null;
-    // `r` is just a holder for the result; it can be an empty BigInteger
-    r = new BigInteger(null);
+    result = new node_forge.jsbn.BigInteger(null);
+    n = null;
   });
 
-  // Runs after each test – clean references
-  afterEach(function () {
-    a = null;
-    b = null;
-    r = null;
+  // -----------------------------------------------------------------
+  // Test cases
+  // -----------------------------------------------------------------
+  it('should return the full product when n = 0 (no words discarded)', function () {
+    a = bi('12345678901234567890');
+    b = bi('98765432109876543210');
+    n = 0;
+
+    a.multiplyUpperTo(b, n, result);
+
+    const expected = expectedUpper(a, b, n);
+    assert.strictEqual(
+      result.compareTo(expected),
+      0,
+      `Expected ${expected.toString()} but got ${result.toString()}`
+    );
   });
 
-  // Runs once after all tests
-  after(function () {
-    // No global teardown required
+  it('should correctly compute the upper part when discarding 1 word (26 bits)', function () {
+    a = bi('12345678901234567890');
+    b = bi('98765432109876543210');
+    n = 1; // discard the lowest 26 bits
+
+    a.multiplyUpperTo(b, n, result);
+
+    const expected = expectedUpper(a, b, n);
+    assert.strictEqual(
+      result.compareTo(expected),
+      0,
+      `Expected ${expected.toString()} but got ${result.toString()}`
+    );
   });
 
-  it('should correctly compute upper part with n = 0 (full product shifted by one word)', function () {
-    // Small numbers for easy verification
-    a = new BigInteger('12345');   // 5‑digit decimal
-    b = new BigInteger('6789');    // 4‑digit decimal
-    const n = 0;                  // discard 0 lower words
+  it('should correctly compute the upper part when discarding multiple words', function () {
+    a = bi('1122334455667788990011223344556677');
+    b = bi('9988776655443322110099887766554433');
+    n = 3; // discard the lowest 3 * 26 = 78 bits
 
-    // Call the protected method directly
-    a.multiplyUpperTo(b, n, r);
+    a.multiplyUpperTo(b, n, result);
 
-    // Expected value: (a * b) >> n words (not n+1)
-    const full = new BigInteger(null);
-    a.multiplyTo(b, full);
-    const expected = new BigInteger(null);
-    full.drShiftTo(n, expected);
-
-    assert.strictEqual(r.toString(10), expected.toString(10));
+    const expected = expectedUpper(a, b, n);
+    assert.strictEqual(
+      result.compareTo(expected),
+      0,
+      `Expected ${expected.toString()} but got ${result.toString()}`
+    );
   });
 
-  it('should correctly compute upper part with n = 2 (product shifted by three words)', function () {
-    // Larger numbers that span multiple internal digits
-    a = new BigInteger('123456789012345678901234567890');
-    b = new BigInteger('987654321098765432109876543210');
-    const n = 2; // discard two lower words
+  it('should handle small numbers and larger n gracefully', function () {
+    a = bi('12345');
+    b = bi('67890');
+    n = 2; // discarding more bits than the product actually has should give 0
 
-    // Call the protected method directly
-    a.multiplyUpperTo(b, n, r);
+    a.multiplyUpperTo(b, n, result);
 
-    // Expected value: (a * b) >> n words (not n+1)
-    const full = new BigInteger(null);
-    a.multiplyTo(b, full);
-    const expected = new BigInteger(null);
-    full.drShiftTo(n, expected);
-
-    assert.strictEqual(r.toString(10), expected.toString(10));
-  });
-
-  it('throws TypeError when the result object `r` is null', function () {
-    const X = dec('12345');
-    const A = dec('67890');
-    const n = 1;
-    assert.throws(() => {
-      X.multiplyUpperTo(A, n, null);
-    }, TypeError);
-  });
-
-  it('throws TypeError when the operand `a` is null', function () {
-    const X = dec('12345');
-    const n = 1;
-    const R = new BigInteger(null);
-    assert.throws(() => {
-      X.multiplyUpperTo(null, n, R);
-    }, TypeError);
-  });
-
-  it('does not throw when `this` is null (via Function.prototype.call)', function () {
-    const A = dec('12345');
-    const n = 1;
-    const R = new BigInteger(null);
-    // According to the current implementation, calling the method with a null
-    // `this` does not raise an exception; we verify that behaviour.
-    assert.doesNotThrow(() => {
-      BigInteger.prototype.multiplyUpperTo.call(null, A, n, R);
-    });
+    const expected = expectedUpper(a, b, n);
+    assert.strictEqual(
+      result.compareTo(expected),
+      0,
+      `Expected ${expected.toString()} but got ${result.toString()}`
+    );
   });
 });

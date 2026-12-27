@@ -1,192 +1,82 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-describe('util.ByteBuffer.prototype.bytes', function () {
-  let buf;
+const ByteBuffer = node_forge.util.ByteBuffer;
 
-  // Runs once before all tests
+function makeBuffer(str) {
+  return new ByteBuffer(str);
+}
+
+describe('util.ByteBuffer.prototype.bytes', function () {
+  let buffer;
+
+  // Runs once before the whole suite
   before(function () {
-    // No global setup required
+    // No global setup required for this suite
   });
 
   // Runs before each test – create a fresh buffer each time
   beforeEach(function () {
-    // create a buffer containing the ASCII string "hello"
-    // createBuffer treats the input as raw binary (one byte per char)
-    buf = node_forge.util.createBuffer('hello');
+    // Initialise the buffer with a known binary string.
+    // Using characters with codes 0‑255 to avoid any UTF‑8 surprises.
+    buffer = new node_forge.util.ByteBuffer('ABCD'); // 4 bytes: 0x41 0x42 0x43 0x44
   });
 
-  // Runs after each test – reset the reference
+  // Runs after each test – clean up references
   afterEach(function () {
-    buf = null;
+    buffer = null;
   });
 
-  // Runs once after all tests
+  // Runs once after the whole suite
   after(function () {
     // No global teardown required
   });
 
-  // -----------------------------------------------------------------
-  // Helper data for the “normal and edge cases” test
-  // -----------------------------------------------------------------
-  const normalCases = [
-    {
-      description: 'undefined count returns all remaining bytes',
-      buffer: () => node_forge.util.createBuffer('hello'),
-      count: undefined,
-      expected: 'hello',
-      expectReadUnchanged: true
-    },
-    {
-      description: 'zero count returns empty string',
-      buffer: () => node_forge.util.createBuffer('hello'),
-      count: 0,
-      expected: '',
-      expectReadUnchanged: true
-    },
-    {
-      description: 'count less than length returns that many bytes',
-      buffer: () => node_forge.util.createBuffer('hello'),
-      count: 3,
-      expected: 'hel',
-      expectReadUnchanged: true
-    },
-    {
-      description: 'count greater than length returns all bytes',
-      buffer: () => node_forge.util.createBuffer('hello'),
-      count: 10,
-      expected: 'hello',
-      expectReadUnchanged: true
-    },
-    {
-      description: 'undefined count after advancing read pointer returns remaining bytes',
-      buffer: () => {
-        const b = node_forge.util.createBuffer('hello');
-        b.getByte(); // advance 1
-        b.getByte(); // advance 2
-        return b;
-      },
-      count: undefined,
-      expected: 'llo',
-      expectReadUnchanged: true
-    }
-  ];
+  it('should return the whole remaining data when count is omitted', function () {
+    // read pointer is at 0 initially
+    const result = buffer.bytes();
+    assert.strictEqual(result, 'ABCD', 'bytes() without count should return all data');
+  });
 
-  // -----------------------------------------------------------------
-  // Individual test cases
-  // -----------------------------------------------------------------
-  it('should return all remaining bytes when count is undefined', function () {
-    const all = buf.bytes(); // no count
-    assert.strictEqual(all, 'hello');
+  it('should respect the current read pointer without modifying it', function () {
+    // Move the read pointer forward manually
+    buffer.read = 2; // points to 'C'
+    const beforeRead = buffer.read;
+    const result = buffer.bytes(); // should return 'CD'
+    assert.strictEqual(result, 'CD', 'bytes() should return data from read pointer');
+    assert.strictEqual(buffer.read, beforeRead, 'bytes() must not change the read pointer');
+  });
+
+  it('should return exactly count bytes from the read pointer', function () {
+    buffer.read = 1; // points to 'B'
+    const result = buffer.bytes(2); // expect 'BC'
+    assert.strictEqual(result, 'BC', 'bytes(2) should return two bytes starting at read pointer');
+    // Ensure read pointer unchanged
+    assert.strictEqual(buffer.read, 1, 'read pointer should stay unchanged after bytes(count)');
+  });
+
+  it('should return an empty string when count is zero', function () {
+    const result = buffer.bytes(0);
+    assert.strictEqual(result, '', 'bytes(0) should return an empty string');
     // read pointer must stay at 0
-    assert.strictEqual(buf.read, 0);
+    assert.strictEqual(buffer.read, 0, 'read pointer should remain unchanged for count 0');
   });
 
-  it('should return an empty string when count is 0', function () {
-    const empty = buf.bytes(0);
-    assert.strictEqual(empty, '');
-    assert.strictEqual(buf.read, 0);
+  it('should not throw when count exceeds the remaining bytes', function () {
+    buffer.read = 2; // remaining bytes: 'CD'
+    const result = buffer.bytes(10); // ask for more than available
+    assert.strictEqual(result, 'CD', 'bytes(count) exceeding length should return only the remaining bytes');
+    assert.strictEqual(buffer.read, 2, 'read pointer must remain unchanged even when count is too large');
   });
 
-  it('should return the requested number of bytes without advancing read pointer', function () {
-    const firstThree = buf.bytes(3);
-    assert.strictEqual(firstThree, 'hel');
-    // ensure read pointer unchanged
-    assert.strictEqual(buf.read, 0);
-    // subsequent call should still see the same data
-    const again = buf.bytes(3);
-    assert.strictEqual(again, 'hel');
-  });
-
-  it('should return fewer bytes if count exceeds available data', function () {
-    const tooMany = buf.bytes(10); // only 5 bytes exist
-    assert.strictEqual(tooMany, 'hello');
-    assert.strictEqual(buf.read, 0);
-  });
-
-  it('should not affect the buffer after reading some bytes with getByte', function () {
-    // consume two bytes using getByte (advances read pointer)
-    const b1 = buf.getByte(); // 'h' -> 104
-    const b2 = buf.getByte(); // 'e' -> 101
-    assert.strictEqual(String.fromCharCode(b1), 'h');
-    assert.strictEqual(String.fromCharCode(b2), 'e');
-    // now read pointer is at position 2
-    assert.strictEqual(buf.read, 2);
-
-    // bytes() without count should return the remaining part only
-    const remaining = buf.bytes();
-    assert.strictEqual(remaining, 'llo');
-
-    // bytes(2) should return exactly two bytes from current read position
-    const two = buf.bytes(2);
-    assert.strictEqual(two, 'll');
-    // read pointer must still be 2
-    assert.strictEqual(buf.read, 2);
-  });
-
-  it('should work on an empty buffer', function () {
-    const emptyBuf = node_forge.util.createBuffer('');
-    assert.strictEqual(emptyBuf.bytes(), '');
-    assert.strictEqual(emptyBuf.bytes(5), '');
-    assert.strictEqual(emptyBuf.read, 0);
-  });
-
-  it('should correctly handle binary data (non‑ASCII)', function () {
-    // Create a buffer from a Uint8Array containing bytes > 127
-    const raw = new Uint8Array([0x00, 0xff, 0x7f, 0x80]);
-    const binBuf = node_forge.util.createBuffer(raw);
-    // bytes() should give a binary string with same char codes
-    const result = binBuf.bytes();
-    assert.strictEqual(result.length, 4);
-    assert.strictEqual(result.charCodeAt(0), 0x00);
-    assert.strictEqual(result.charCodeAt(1), 0xff);
-    assert.strictEqual(result.charCodeAt(2), 0x7f);
-    assert.strictEqual(result.charCodeAt(3), 0x80);
-  });
-
-  it('should behave as documented for normal and edge cases', function () {
-    normalCases.forEach((tc) => {
-      const b = tc.buffer();               // fresh buffer for each case
-      const originalRead = b.read;          // remember read pointer
-      const result = b.bytes(tc.count);
-      assert.strictEqual(
-        result,
-        tc.expected,
-        `Failed case: ${tc.description}`
-      );
-      if (tc.expectReadUnchanged) {
-        assert.strictEqual(
-          b.read,
-          originalRead,
-          `Read pointer moved unexpectedly for case: ${tc.description}`
-        );
-      }
-    });
-  });
-
-  it('should throw TypeError when count is a Symbol', function () {
-    const b = node_forge.util.createBuffer('abcd');
-    assert.throws(() => {
-      b.bytes(Symbol('test'));
-    }, TypeError);
-  });
-
-  it('should propagate custom errors from value conversion', function () {
-    const b = node_forge.util.createBuffer('abcd');
-    const badObj = {
-      valueOf: () => { throw new Error('bad conversion'); }
-    };
-    assert.throws(() => {
-      b.bytes(badObj);
-    }, /bad conversion/);
-  });
-
-  it('should throw TypeError if internal data is overwritten with non‑string', function () {
-    const b = node_forge.util.createBuffer('abcd');
-    // corrupt the internal representation
-    b.data = null;
-    assert.throws(() => {
-      b.bytes();
-    }, TypeError);
+  it('should work correctly after previous reads using getByte (which advances read)', function () {
+    // Consume one byte using getByte (advances read)
+    const first = buffer.getByte(); // should be 0x41 ('A')
+    assert.strictEqual(first, 'A'.charCodeAt(0));
+    // Now bytes() without count should return the rest
+    const rest = buffer.bytes();
+    assert.strictEqual(rest, 'BCD', 'bytes() after a read should reflect the new read position');
+    // Ensure getByte did not affect bytes() result other than moving the pointer
+    assert.strictEqual(buffer.read, 1, 'read pointer should be at position 1 after getByte');
   });
 });

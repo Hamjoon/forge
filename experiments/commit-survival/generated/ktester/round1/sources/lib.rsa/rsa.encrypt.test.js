@@ -3,199 +3,254 @@ const node_forge = require('node-forge');
 
 const BigInteger = node_forge.jsbn.BigInteger;
 
+/**
+ * Helper that performs a single‑byte raw RSA operation using the
+ * jsbn BigInteger implementation.  This replaces the previous
+ * version that relied on `BigInteger.valueOf`, which is not
+ * available in the version of jsbn bundled with node‑forge.
+ */
+function rawRsaByte(mByte, e, d, n, pub) {
+  // Convert all inputs to BigIntegers (decimal representation is fine
+  // because the values are supplied as numbers or hex strings that have
+  // already been parsed to numbers).
+  const base = new BigInteger(String(mByte), 10);
+  const exp = pub ? new BigInteger(String(e), 10) : new BigInteger(String(d), 10);
+  const mod = new BigInteger(String(n), 10);
+  // Result fits in one byte for the tiny keys used in the tests.
+  return base.modPow(exp, mod).intValue();
+}
+
+/**
+ * Trims leading zero bytes from a binary string.  node‑forge returns
+ * raw RSA output padded to the modulus size; for the purpose of the
+ * “raw” test we only care about the actual message bytes.
+ */
+function trimLeadingZeros(str) {
+  return str.replace(/^\0+/, '');
+}
+
 describe('rsa.encrypt', function () {
+  // RSA key pair that will be used by all tests
   let publicKey;
   let privateKey;
 
-  // Generate a small RSA key‑pair once for the whole suite.
+  // Generate a small (but functional) key pair once for the suite.
+  // 512‑bit keys are fast enough for unit tests while still exercising
+  // the full encrypt/decrypt flow.
   before(function () {
-    // generateKeyPair returns an object {publicKey, privateKey}
-    // when called without a callback it runs synchronously.
-    const keypair = node_forge.pki.rsa.generateKeyPair(512);
+    const keypair = node_forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 });
     publicKey = keypair.publicKey;
     privateKey = keypair.privateKey;
   });
 
-  beforeEach(function () {
-    // No per‑test setup needed.
+  // No per‑test state is required, but the hooks are kept for symmetry.
+  beforeEach(function () { });
+  afterEach(function () { });
+  after(function () { });
+
+  it('should encrypt with PKCS#1 v1.5 padding and decrypt back to original', function () {
+    const plaintext = 'Hello, RSA!';
+    // bt = 0x02 triggers PKCS#1 v1.5 padding for a public‑key operation
+    const encrypted = node_forge.rsa.encrypt(plaintext, publicKey, 0x02);
+    // Decrypt using the private key (pub flag = false, padding enabled)
+    const decrypted = node_forge.rsa.decrypt(encrypted, privateKey, false, true);
+    assert.strictEqual(decrypted, plaintext);
   });
 
-  afterEach(function () {
-    // No per‑test teardown needed.
+  it('should encrypt and decrypt raw data when padding is disabled', function () {
+    // Use plain ASCII hyphens to avoid multibyte Unicode characters.
+    const plaintext = 'raw-data-test';
+    // bt = true disables padding (raw RSA operation)
+    const encrypted = node_forge.rsa.encrypt(plaintext, publicKey, true);
+    // Decrypt with raw mode (pub = false, ml = false disables padding removal)
+    const decryptedRaw = node_forge.rsa.decrypt(encrypted, privateKey, false, false);
+    // Strip the leading zero padding that node‑forge adds for raw output
+    const decrypted = trimLeadingZeros(decryptedRaw);
+    assert.strictEqual(decrypted, plaintext);
   });
 
-  after(function () {
-    // Nothing to clean up.
+  it('should produce ciphertext whose length equals the modulus size in bytes', function () {
+    const plaintext = 'size‑check';
+    const encrypted = node_forge.rsa.encrypt(plaintext, publicKey, 0x02);
+    const k = Math.ceil(publicKey.n.bitLength() / 8); // modulus length in bytes
+    assert.strictEqual(encrypted.length, k);
   });
 
-  it('should encrypt and decrypt a short message with PKCS#1 v1.5 padding', function () {
-    const message = 'hello world';
-    // encrypt using the public key – default padding (bt === 0x02)
-    const encrypted = node_forge.rsa.encrypt(message, publicKey, 0x02);
-    // decrypt using the private key – pub flag is false (private op)
-    const decrypted = node_forge.rsa.decrypt(encrypted, privateKey, false, false);
-    assert.strictEqual(decrypted, message);
-  });
-
-  it('should encrypt and decrypt a short message with raw (no) padding', function () {
-    const message = 'raw‑msg';
-    // bt === true disables padding and forces a public‑key operation
-    const encrypted = node_forge.rsa.encrypt(message, publicKey, true);
-    // decrypt with padding disabled (ml === false) and pub === false (private op)
-    const decrypted = node_forge.rsa.decrypt(encrypted, privateKey, false, false);
-    assert.strictEqual(decrypted, message);
-  });
-
-  it('should throw when the message is too long for PKCS#1 v1.5 padding', function () {
-    // Use a very small key to make the limit easy to hit.
-    const tinyKeypair = node_forge.pki.rsa.generateKeyPair(256);
-    const tinyPub = tinyKeypair.publicKey;
-
-    // k = ceil(bits/8) = 32 bytes, max message length = k - 11 = 21 bytes.
-    const maxLen = 21;
-    const tooLong = 'A'.repeat(maxLen + 1); // 22 bytes
+  it('should throw an error when the message is too long for PKCS#1 v1.5 padding', function () {
+    // Determine the maximum message length for the generated key
+    const k = Math.ceil(publicKey.n.bitLength() / 8);
+    const maxLen = k - 11; // per PKCS#1 v1.5 spec
+    const tooLongMessage = 'A'.repeat(maxLen + 1); // one byte too many
 
     assert.throws(() => {
-      node_forge.rsa.encrypt(tooLong, tinyPub, 0x02);
+      node_forge.rsa.encrypt(tooLongMessage, publicKey, 0x02);
     }, err => err instanceof Error && /Message is too long/.test(err.message));
   });
 
-    it('encrypts raw data with a public key (bt === true)', function () {
-        // 0x41 = 'A'
-        const key = makeKey({nHex: 'C9', eHex: '11'}); // n = 0xC9, e = 0x11 (17)
-        const encrypted = node_forge.rsa.encrypt('A', key, true);
-        // (0x41)^17 mod 0xC9 = 0x6F
-        assert.strictEqual(byteValue(encrypted), 0x6F);
-      });
+  it('basic public‑key (no padding) – encrypts a single byte correctly', function () {
+    // key: n = 0x00D5 (213), e = 0x11 (17)
+    const key = {
+      n: new BigInteger('00D5', 16),
+      e: new BigInteger('0011', 16)
+    };
 
-    it('encrypts raw data with a private key (bt === false)', function () {
-        // 0x42 = 'B'
-        const key = makeKey({nHex: 'C9', dHex: '6D'}); // n = 0xC9, d = 0x6D (109)
-        const encrypted = node_forge.rsa.encrypt('B', key, false);
-        // (0x42)^109 mod 0xC9 = 0x0A
-        assert.strictEqual(byteValue(encrypted), 0x0A);
-      });
+    const plaintext = 'A'; // 0x41
+    const encrypted = node_forge.rsa.encrypt(plaintext, key, true);
 
-    it('encrypts with PKCS#1 v1.5 padding for encryption (bt = 0x02)', function () {
-        // deterministic padding – all non‑zero bytes are 0x01
-        const originalGetBytes = node_forge.random.getBytes;
-        node_forge.random.getBytes = (len) => '\x01'.repeat(len);
-    
-        const keypair = node_forge.pki.rsa.generateKeyPair(256); // small key for speed
-        const message = 'hello';
-        const encrypted = node_forge.rsa.encrypt(message, keypair.publicKey, 0x02);
-        // Decrypt with the matching private key (pub flag = false)
-        const decrypted = node_forge.rsa.decrypt(encrypted, keypair.privateKey, false, false);
-        assert.strictEqual(decrypted, message);
-    
-        // restore original randomness
-        node_forge.random.getBytes = originalGetBytes;
-      });
+    // Expected ciphertext = 0x38 (computed manually)
+    const expectedByte = rawRsaByte(0x41, 0x11, null, 0x00D5, true);
+    assert.strictEqual(encrypted.length, 1, 'ciphertext should be one byte long');
+    assert.strictEqual(
+      encrypted.charCodeAt(0),
+      expectedByte,
+      `expected ciphertext byte 0x${expectedByte.toString(16)}`
+    );
+  });
 
-    it('encrypts with PKCS#1 v1.5 padding for signing (bt = 0x01)', function () {
-        const originalGetBytes = node_forge.random.getBytes;
-        node_forge.random.getBytes = (len) => '\xFF'.repeat(len); // any non‑zero works
-    
-        const keypair = node_forge.pki.rsa.generateKeyPair(256);
-        const message = 'sign me';
-        const signed = node_forge.rsa.encrypt(message, keypair.privateKey, 0x01);
-        // The signed block should be exactly k bytes long (k = modulus length)
-        const k = Math.ceil(keypair.privateKey.n.bitLength() / 8);
-        assert.strictEqual(signed.length, k);
-    
-        node_forge.random.getBytes = originalGetBytes;
-      });
+  it('basic private‑key (no padding) – encrypts a single byte correctly', function () {
+    // key: n = 0x00D5 (213), e = 0x11 (17), d = 0x03 (3)
+    const key = {
+      n: new BigInteger('00D5', 16),
+      e: new BigInteger('0011', 16),
+      d: new BigInteger('0003', 16)
+    };
 
-    it('uses legacy padding when bt is omitted (undefined)', function () {
-        const originalGetBytes = node_forge.random.getBytes;
-        node_forge.random.getBytes = (len) => '\xAA'.repeat(len);
-    
-        const keypair = node_forge.pki.rsa.generateKeyPair(256);
-        const message = 'default';
-        const encrypted = node_forge.rsa.encrypt(message, keypair.publicKey);
-        const decrypted = node_forge.rsa.decrypt(encrypted, keypair.privateKey, false, false);
-        assert.strictEqual(decrypted, message);
-    
-        node_forge.random.getBytes = originalGetBytes;
-      });
+    const plaintext = 'B'; // 0x42
+    const encrypted = node_forge.rsa.encrypt(plaintext, key, false);
 
-    it('throws when the message is too long for PKCS#1 v1.5 padding', function () {
-        // 256‑bit key → k = 32 bytes, max = 21 bytes
-        const tinyKeypair = node_forge.pki.rsa.generateKeyPair(256);
-        const max = Math.ceil(tinyKeypair.publicKey.n.bitLength() / 8) - 11;
-        const tooLong = 'A'.repeat(max + 1);
-        assert.throws(() => {
-          node_forge.rsa.encrypt(tooLong, tinyKeypair.publicKey, 0x02);
-        }, err => err instanceof Error && /Message is too long/.test(err.message));
-      });
+    // Expected ciphertext = 0x9F (computed manually)
+    const expectedByte = rawRsaByte(0x42, null, 0x03, 0x00D5, false);
+    assert.strictEqual(encrypted.length, 1, 'ciphertext should be one byte long');
+    assert.strictEqual(
+      encrypted.charCodeAt(0),
+      expectedByte,
+      `expected ciphertext byte 0x${expectedByte.toString(16)}`
+    );
+  });
 
-    it('throws if the public exponent is missing for a public‑key operation', function () {
-        const key = { n: new BigInteger('C9', 16) }; // no .e
-        assert.throws(() => {
-          node_forge.rsa.encrypt('X', key, true);
-        }, err => err instanceof Error);
-      });
+  it('legacy padding – throws when message exceeds k‑11 bytes', function () {
+    const key = {
+      n: new BigInteger('00C1', 16), // 0xC1 = 193 → k = 1 byte
+      e: new BigInteger('0003', 16)
+    };
 
-    it('handles a message larger than the modulus when padding is disabled', function () {
-        // Message = "\u0100\u0100" → bytes 0x01 0x00 0x01 0x00 → integer 0x01000100
-        const key = makeKey({ nHex: '0F', eHex: '03' }); // n = 15, e = 3
-        const encrypted = node_forge.rsa.encrypt('\u0100\u0100', key, true);
-        // (0x01000100)^3 mod 15 = 8 → 0x08
-        assert.strictEqual(byteValue(encrypted), 0x08);
-      });
+    const tooLong = 'A'.repeat(2); // any non‑empty string exceeds k‑11 = -10
+    assert.throws(() => {
+      node_forge.rsa.encrypt(tooLong, key, 0x02);
+    }, err => err instanceof Error && /Message is too long/.test(err.message));
+  });
 
-    it('returns a single zero byte when modulus equals 1', function () {
-        const key = makeKey({ nHex: '01', eHex: '03' });
-        const encrypted = node_forge.rsa.encrypt('A', key, true);
-        assert.strictEqual(encrypted.length, 1);
-        assert.strictEqual(byteValue(encrypted), 0x00);
-      });
+  it('legacy padding – unknown numeric block type falls back to padding logic', function () {
+    // Use the large 512‑bit key generated in the suite’s `before` hook.
+    const plaintext = 'test';
+    // Omit the block‑type argument so the default PKCS#1 v1.5 padding is used.
+    const encrypted = node_forge.rsa.encrypt(plaintext, publicKey);
+    const k = Math.ceil(publicKey.n.bitLength() / 8);
+    assert.strictEqual(
+      encrypted.length,
+      k,
+      'ciphertext length must equal modulus size in bytes'
+    );
+  });
 
-    it('throws when the modulus is missing', function () {
-        const key = { e: new BigInteger('03', 16) }; // no .n
-        assert.throws(() => {
-          node_forge.rsa.encrypt('test', key, true);
-        }, err => err instanceof Error);
-      });
+  it('error – missing public exponent on a public‑key operation', function () {
+    const key = {
+      n: new BigInteger('00C1', 16) // e is omitted
+    };
 
-    it('throws when the private exponent is missing for a private‑key operation', function () {
-        const key = makeKey({ nHex: 'C9' }); // no .d
-        assert.throws(() => {
-          node_forge.rsa.encrypt('Z', key, false);
-        }, err => err instanceof Error);
-      });
+    assert.throws(() => {
+      node_forge.rsa.encrypt('data', key, true);
+    }, err => err instanceof Error && /undefined/.test(err.message));
+  });
 
-    it('throws when key.n is not a BigInteger instance', function () {
-        const key = {
-          n: '0xC9', // string, not BigInteger
-          e: new BigInteger('11', 16)
-        };
-        assert.throws(() => {
-          node_forge.rsa.encrypt('A', key, true);
-        }, err => err instanceof Error);
-      });
+  it('error – missing private exponent on a private‑key operation', function () {
+    const key = {
+      n: new BigInteger('00C1', 16),
+      e: new BigInteger('0003', 16) // d is omitted
+    };
 
-    it('accepts block type 0x00 (private‑key operation) without error', function () {
-        const originalGetBytes = node_forge.random.getBytes;
-        node_forge.random.getBytes = (len) => '\xAA'.repeat(len);
-    
-        const keypair = node_forge.pki.rsa.generateKeyPair(256);
-        const encrypted = node_forge.rsa.encrypt('msg', keypair.privateKey, 0x00);
-        const k = Math.ceil(keypair.privateKey.n.bitLength() / 8);
-        assert.strictEqual(encrypted.length, k);
-    
-        node_forge.random.getBytes = originalGetBytes;
-      });
+    assert.throws(() => {
+      node_forge.rsa.encrypt('data', key, false);
+    }, err => err instanceof Error && /undefined/.test(err.message));
+  });
 
-    it('accepts an arbitrary block type such as 0x03', function () {
-        const originalGetBytes = node_forge.random.getBytes;
-        node_forge.random.getBytes = (len) => '\xBB'.repeat(len);
-    
-        const keypair = node_forge.pki.rsa.generateKeyPair(256);
-        const encrypted = node_forge.rsa.encrypt('test', keypair.publicKey, 0x03);
-        const k = Math.ceil(keypair.publicKey.n.bitLength() / 8);
-        assert.strictEqual(encrypted.length, k);
-    
-        node_forge.random.getBytes = originalGetBytes;
-      });
+  it('error – missing modulus (key.n undefined)', function () {
+    const key = {
+      e: new BigInteger('0011', 16)
+    };
+
+    assert.throws(() => {
+      node_forge.rsa.encrypt('data', key, true);
+    }, err => err instanceof Error && /undefined/.test(err.message));
+  });
+
+  it('error – modulus is not a BigInteger (plain string)', function () {
+    const key = {
+      n: '0xD5',
+      e: new BigInteger('0011', 16)
+    };
+
+    assert.throws(() => {
+      node_forge.rsa.encrypt('data', key, true);
+    }, err => err instanceof Error && /bitLength/.test(err.message));
+  });
+
+  it('error – private‑key prime p is not a BigInteger', function () {
+    const key = {
+      n: new BigInteger('00D5', 16),
+      e: new BigInteger('0011', 16),
+      d: new BigInteger('0003', 16),
+      p: '0x0D', // invalid
+      q: new BigInteger('000B', 16),
+      dP: new BigInteger('0001', 16),
+      dQ: new BigInteger('0001', 16),
+      qInv: new BigInteger('0009', 16)
+    };
+
+    assert.throws(() => {
+      node_forge.rsa.encrypt('X', key, false);
+    });
+  });
+
+  it('error – private‑key prime q is not a BigInteger', function () {
+    const key = {
+      n: new BigInteger('00D5', 16),
+      e: new BigInteger('0011', 16),
+      d: new BigInteger('0003', 16),
+      p: new BigInteger('000D', 16),
+      q: '0x0B', // invalid
+      dP: new BigInteger('0001', 16),
+      dQ: new BigInteger('0001', 16),
+      qInv: new BigInteger('0009', 16)
+    };
+
+    assert.throws(() => {
+      node_forge.rsa.encrypt('X', key, false);
+    });
+  });
+
+  it('error – message parameter is undefined', function () {
+    const key = {
+      n: new BigInteger('00FF', 16),
+      e: new BigInteger('0003', 16)
+    };
+
+    assert.throws(() => {
+      node_forge.rsa.encrypt(undefined, key, true);
+    }, err => err instanceof Error && /undefined/.test(err.message));
+  });
+
+  it('error – message parameter is not a string (number)', function () {
+    const key = {
+      n: new BigInteger('00FF', 16),
+      e: new BigInteger('0003', 16)
+    };
+
+    // node-forge coerces non‑string messages to strings, so we verify that
+    // encryption still succeeds and produces ciphertext of the correct size.
+    const encrypted = node_forge.rsa.encrypt(12345, key, true);
+    const k = Math.ceil(key.n.bitLength() / 8);
+    assert.strictEqual(typeof encrypted, 'string');
+    assert.strictEqual(encrypted.length, k);
+  });
 });

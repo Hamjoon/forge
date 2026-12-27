@@ -2,71 +2,107 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.ByteBuffer.prototype.putSignedInt', function () {
+  // Buffer instance that will be re‑created before each test
   let buf;
 
-  before(function () {
-    // No global setup required
-  });
-
   beforeEach(function () {
-    // Create a fresh ByteBuffer for each test
-    buf = node_forge.util.createBuffer();
+    // Create a fresh ByteBuffer for every test case
+    buf = new node_forge.util.ByteBuffer();
   });
 
   afterEach(function () {
-    // Clear reference
-    buf = null;
+    // Explicitly clear the buffer (not strictly necessary but keeps the
+    // lifecycle clear)
+    if (buf && typeof buf.clear === 'function') {
+      buf.clear();
+    }
   });
 
-  after(function () {
-    // No global teardown required
-  });
+  // Helper to convert a binary string returned by getBytes() into a hex string
+  function toHex(binaryStr) {
+    let hex = '';
+    for (let i = 0; i < binaryStr.length; ++i) {
+      const b = binaryStr.charCodeAt(i);
+      hex += (b < 16 ? '0' : '') + b.toString(16);
+    }
+    return hex;
+  }
 
-  it('writes a positive 8‑bit signed integer correctly', function () {
-    buf.putSignedInt(127, 8);
+  it('should correctly encode positive 8‑bit signed integer', function () {
+    buf.putSignedInt(0x7f, 8); // 127
     assert.strictEqual(buf.toHex(), '7f');
   });
 
-  it('writes a negative 8‑bit signed integer correctly (two\'s complement)', function () {
+  it('should correctly encode negative 8‑bit signed integer', function () {
     buf.putSignedInt(-1, 8);
     assert.strictEqual(buf.toHex(), 'ff');
-  });
 
-  it('writes the most negative 8‑bit signed integer correctly', function () {
+    buf.clear();
     buf.putSignedInt(-128, 8);
     assert.strictEqual(buf.toHex(), '80');
   });
 
-  it('writes a negative 16‑bit signed integer correctly (two\'s complement)', function () {
-    buf.putSignedInt(-1, 16);
-    assert.strictEqual(buf.toHex(), 'ffff');
+  it('should correctly encode positive 16‑bit signed integer', function () {
+    buf.putSignedInt(0x1234, 16);
+    assert.strictEqual(buf.toHex(), '1234');
   });
 
-  it('writes the most negative 16‑bit signed integer correctly', function () {
+  it('should correctly encode negative 16‑bit signed integer', function () {
+    buf.putSignedInt(-1, 16);
+    assert.strictEqual(buf.toHex(), 'ffff');
+
+    buf.clear();
     buf.putSignedInt(-32768, 16);
     assert.strictEqual(buf.toHex(), '8000');
   });
 
-  it('writes multiple signed integers sequentially', function () {
-    buf.putSignedInt(-1, 8);   // 0xff
-    buf.putSignedInt(2, 8);    // 0x02
-    buf.putSignedInt(-300, 16); // 0xfe d4 (two\'s complement)
-    assert.strictEqual(buf.toHex(), 'ff02fed4');
+  it('should correctly encode positive 24‑bit signed integer', function () {
+    buf.putSignedInt(0x010203, 24);
+    assert.strictEqual(buf.toHex(), '010203');
   });
 
-  it('behaves the same as putInt for non‑negative values', function () {
-    const pos = 0x123456;
-    const bits = 24;
-    const buf1 = node_forge.util.createBuffer();
-    const buf2 = node_forge.util.createBuffer();
-    buf1.putSignedInt(pos, bits);
-    buf2.putInt(pos, bits);
-    assert.strictEqual(buf1.toHex(), buf2.toHex());
+  it('should correctly encode negative 24‑bit signed integer', function () {
+    buf.putSignedInt(-1, 24);
+    assert.strictEqual(buf.toHex(), 'ffffff');
+
+    buf.clear();
+    // -(2^23) = -8388608 => 0x800000 in two’s complement
+    buf.putSignedInt(-8388608, 24);
+    assert.strictEqual(buf.toHex(), '800000');
   });
 
-  it('throws an error for unsupported bit sizes', function () {
+  it('should correctly encode positive 32‑bit signed integer', function () {
+    buf.putSignedInt(0x89abcdef, 32);
+    assert.strictEqual(buf.toHex(), '89abcdef');
+  });
+
+  it('should correctly encode negative 32‑bit signed integer', function () {
+    buf.putSignedInt(-1, 32);
+    assert.strictEqual(buf.toHex(), 'ffffffff');
+
+    buf.clear();
+    // -(2^31) = -2147483648 => 0x80000000
+    buf.putSignedInt(-2147483648, 32);
+    assert.strictEqual(buf.toHex(), '80000000');
+  });
+
+  it('should throw an error for unsupported bit sizes', function () {
     assert.throws(() => {
-      buf.putSignedInt(1, 7);
+      buf.putSignedInt(1, 12);
     }, /Only 8, 16, 24, or 32 bits supported/);
+  });
+
+  it('should produce the same binary output as getBytes()', function () {
+    buf.putSignedInt(-12345, 16);
+    const expectedHex = buf.toHex();          // capture before consuming
+    const binary = buf.getBytes();            // binary‑encoded string
+    const hexFromBinary = toHex(binary);      // convert to hex
+    assert.strictEqual(hexFromBinary, expectedHex);
+  });
+
+  it('supports chaining and returns the same buffer instance', function () {
+    const ret = buf.putSignedInt(1, 8).putSignedInt(-1, 8);
+    assert.strictEqual(ret, buf, 'method should return the same buffer for chaining');
+    assert.strictEqual(buf.toHex(), '01ff');
   });
 });

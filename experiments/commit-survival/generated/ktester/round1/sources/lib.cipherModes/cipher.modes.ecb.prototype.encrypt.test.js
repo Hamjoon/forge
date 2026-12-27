@@ -2,366 +2,349 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 /**
- * Simple mock buffer that mimics the subset of the forge API used in the tests.
- *
- * @param {Object} opts
- * @param {number} [opts.length] - Total byte length of the buffer (may be less than data length to simulate short buffers).
- * @param {Array<number>} [opts.data] - Array of 32‑bit integers that will be returned by getInt32().
- * @param {Function} [opts.getInt32] - Custom getInt32 implementation (overrides default).
- * @param {Function} [opts.putInt32] - Custom putInt32 implementation (overrides default).
- * @returns {Object} mock buffer
+ * Simple mock input that mimics a forge buffer enough for the ECB mode
+ * implementation. It tracks the remaining byte length and returns 32‑bit
+ * integers via getInt32().
  */
-function createMockBuffer(opts = {}) {
-  const totalBytes = typeof opts.length === 'number'
-    ? opts.length
-    : (Array.isArray(opts.data) ? opts.data.length * 4 : 0);
+class MockInput {
+  /**
+   * @param {number} totalBytes – total number of bytes the buffer pretends to have.
+   * @param {number[]} [ints] – optional array of 32‑bit integers to return on getInt32().
+   */
+  constructor(totalBytes, ints = []) {
+    this._total = totalBytes;          // original size in bytes
+    this._ints = ints.slice();        // copy of supplied ints
+    this._pos = 0;                    // number of ints already read
+    this._bytesRead = 0;              // bytes consumed so far
+  }
+  /** Remaining bytes (like forge buffers). */
+  length() {
+    return this._total - this._bytesRead;
+  }
+  /** Return the next 32‑bit word (zero‑pad if none supplied). */
+  getInt32() {
+    let val = 0;
+    if (this._pos < this._ints.length) {
+      val = this._ints[this._pos];
+    }
+    this._pos++;
+    this._bytesRead += 4;
+    // ensure unsigned 32‑bit
+    return val >>> 0;
+  }
+}
 
-  const buf = {
-    // read pointer (in bytes) – matches forge's `read` property
-    read: 0,
-    // internal storage for default getInt32 implementation
-    _data: Array.isArray(opts.data) ? opts.data.slice() : [],
-    // total byte size of the buffer
-    _total: totalBytes,
+/**
+ * Simple mock output that records each 32‑bit word written via putInt32().
+ */
+class MockOutput {
+  constructor() {
+    this.written = []; // array of unsigned 32‑bit ints
+  }
+  /** Record a 32‑bit word. */
+  putInt32(v) {
+    this.written.push(v >>> 0);
+  }
+  /** Length in bytes of the data written so far. */
+  length() {
+    return this.written.length * 4;
+  }
+}
 
-    // Returns the number of remaining bytes (total - read)
-    length() {
-      return this._total - this.read;
+/**
+ * Factory for a fake block cipher.
+ * By default it performs bitwise NOT on each word; a custom transform can be
+ * supplied (e.g., v => (v + 1) >>> 0).
+ *
+ * @param {function(number): number} [transform] – optional per‑word transformation.
+ * @returns {{encrypt:function(Array,Array),decrypt:function(Array,Array)}}
+ */
+function createFakeCipher(transform) {
+  const fn = typeof transform === 'function'
+    ? transform
+    : (v) => (~v) >>> 0; // default NOT
+
+  return {
+    encrypt: function (inBlock, outBlock) {
+      for (let i = 0; i < inBlock.length; ++i) {
+        outBlock[i] = fn(inBlock[i]);
+      }
     },
-
-    // Default getInt32 reads sequentially from `_data`
-    getInt32: opts.getInt32
-      ? opts.getInt32
-      : function () {
-          const idx = this.read / 4;
-          if (idx >= this._data.length) {
-            throw new Error('Buffer underflow');
-          }
-          const val = this._data[idx];
-          this.read += 4;
-          return val;
-        },
-
-    // Default putInt32 simply advances the read pointer (the tests never inspect written data)
-    putInt32: opts.putInt32
-      ? opts.putInt32
-      : function () {
-          this.read += 4;
-        }
+    decrypt: function (inBlock, outBlock) {
+      for (let i = 0; i < inBlock.length; ++i) {
+        outBlock[i] = fn(inBlock[i]);
+      }
+    }
   };
+}
 
+/**
+ * Helper to create a forge buffer filled with sequential bytes 0x00‑0x0F.
+ */
+function createSequentialBuffer() {
+  const buf = node_forge.util.createBuffer();
+  for (let i = 0; i < 16; ++i) {
+    buf.putByte(i);
+  }
   return buf;
 }
 
-/**
- * Deterministic "invert" cipher used in several tests.
- * It writes the bitwise NOT of each 32‑bit word to the output block.
- */
-const invertCipher = {
-  encrypt(inBlock, outBlock) {
-    for (let i = 0; i < inBlock.length; ++i) {
-      outBlock[i] = (~inBlock[i]) >>> 0;
-    }
-  },
-  decrypt() {
-    /* not needed for these tests */
-  }
-};
-
-/**
- * Helper that reads `count` 32‑bit integers from a forge buffer and returns them as
- * **unsigned** 32‑bit numbers. Forge's `getInt32` returns signed values, which makes
- * direct comparison with unsigned expectations fail for values ≥ 0x80000000.
- *
- * @param {Object} buf Forge buffer
- * @param {number} count Number of 32‑bit words to read
- * @returns {Array<number>} Unsigned integers
- */
-function readUnsignedInts(buf, count) {
-  const arr = [];
-  for (let i = 0; i < count; ++i) {
-    arr.push(buf.getInt32() >>> 0);
-  }
-  return arr;
-}
-
 describe('cipher.modes.ecb.prototype.encrypt', function () {
-  let fakeCipher;
-  let ecbMode;
-  let input;
-  let output;
+  let mode;          // the ECB mode instance
+  let fakeCipher;    // a minimal block‑cipher mock
+  let input;         // forge buffer or mock input that supplies plaintext
+  let output;        // forge buffer or mock output that receives ciphertext
 
-  // Runs once before all tests
-  before(function () {
-    // simple deterministic cipher: each 32‑bit word is incremented by 1
-    fakeCipher = {
-      encrypt: function (inBlock, outBlock) {
-        for (let i = 0; i < inBlock.length; ++i) {
-          outBlock[i] = (inBlock[i] + 1) >>> 0; // keep as unsigned 32‑bit
-        }
-      },
-      decrypt: function () {} // not used in these tests
-    };
-  });
-
-  // Runs before each test – creates a fresh ECB mode instance and buffers
   beforeEach(function () {
-    // create a new ECB mode object with our fake cipher
-    ecbMode = new node_forge.cipher.modes.ecb({
+    // fresh fake cipher and ECB mode before each test.
+    fakeCipher = createFakeCipher();
+    mode = new node_forge.cipher.modes.ecb({
       cipher: fakeCipher,
-      blockSize: 16 // default, but explicit for clarity
+      blockSize: 16 // 128‑bit block size (default, explicit for clarity)
     });
-
-    // fresh buffers for every test
     input = node_forge.util.createBuffer();
     output = node_forge.util.createBuffer();
   });
 
-  // Runs after each test – nothing special to clean up for now
   afterEach(function () {
-    // clear references (helps GC in long test suites)
-    ecbMode = null;
+    mode = null;
+    fakeCipher = null;
     input = null;
     output = null;
   });
 
-  // Runs once after all tests
-  after(function () {
-    // no global teardown required
-  });
+  it('should return true and produce no output when input is smaller than blockSize and finish is false', function () {
+    // 8‑byte input (half a block)
+    for (let i = 0; i < 8; ++i) {
+      input.putByte(i);
+    }
 
-  it('should return true and produce no output when input is smaller than blockSize', function () {
-    // put only two 32‑bit words (8 bytes) – less than the 16‑byte block
-    input.putInt32(0x11111111);
-    input.putInt32(0x22222222);
-
-    const result = ecbMode.encrypt(input, output, false);
-
-    // encrypt returns true to indicate “need more data”
-    assert.strictEqual(result, true);
-    // output buffer must stay empty
-    assert.strictEqual(output.length(), 0);
-    // input buffer should be unchanged (read pointer not advanced)
-    assert.strictEqual(input.read, 0);
+    const result = mode.encrypt(input, output, false);
+    assert.strictEqual(result, true, 'encrypt should return true for insufficient data');
+    assert.strictEqual(output.length(), 0, 'output buffer should remain empty');
   });
 
   it('should encrypt a full block and write the transformed data to output', function () {
-    // four 32‑bit words = 16 bytes (exact block size)
-    const plaintext = [0x01020304, 0x05060708, 0x090A0B0C, 0x0D0E0F10];
-    plaintext.forEach(w => input.putInt32(w));
+    // Fill input with a full 16‑byte block (0x00 … 0x0F)
+    input = createSequentialBuffer();
 
-    const result = ecbMode.encrypt(input, output, false);
+    // Perform encryption (finish flag irrelevant for a full block)
+    const result = mode.encrypt(input, output, false);
+    // encrypt returns undefined when a block is processed; we only care that it does not return true
+    assert.notStrictEqual(result, true, 'encrypt should process the block, not return early true');
 
-    // encrypt returns undefined (no explicit return) – we only care that it didn’t return true
-    assert.notStrictEqual(result, true);
-    // output should now contain 4 words
-    assert.strictEqual(output.length(), 16);
+    // Verify output length matches blockSize
+    assert.strictEqual(output.length(), 16, 'output should contain exactly one block (16 bytes)');
 
-    // verify each word was incremented by 1 (our fake cipher logic)
-    const expected = plaintext.map(w => (w + 1) >>> 0);
-    const actual = readUnsignedInts(output, 4);
-    assert.deepStrictEqual(actual, expected);
+    // Verify each 32‑bit word is the bitwise NOT of the corresponding input word
+    input = createSequentialBuffer(); // reset to original values for reading
+    for (let i = 0; i < 4; ++i) { // 4 ints per block
+      const inInt = input.getInt32();          // signed 32‑bit
+      const outInt = output.getInt32();        // signed 32‑bit
+      const expected = (~inInt) >>> 0;         // unsigned NOT
+      const outUnsigned = outInt >>> 0;         // convert signed to unsigned for comparison
+      assert.strictEqual(outUnsigned, expected,
+        `ciphertext word ${i} should be bitwise NOT of plaintext word`);
+    }
   });
 
-  it('should encrypt a full block even when input length < blockSize but finish is true', function () {
-    // mock input reports length 8 (two 32‑bit words) but getInt32 returns four words
+  it('should encrypt when finish is true even if input length is less than blockSize but > 0', function () {
+    // 12‑byte input (still less than blockSize)
+    for (let i = 0; i < 12; ++i) {
+      input.putByte(i);
+    }
+
+    // According to the implementation, when finish===true and there is some data,
+    // the block is still processed (the early‑return condition is negated).
+    const result = mode.encrypt(input, output, true);
+    assert.notStrictEqual(result, true, 'encrypt should process data when finish is true');
+
+    // The mock cipher will still be called once, consuming the first 16‑byte block.
+    // Since our input buffer only has 12 bytes, the getInt32 calls will read whatever
+    // bytes remain (forge buffers pad with zeros when reading past the end), which is
+    // acceptable for this unit test – we only assert that some output was produced.
+    assert.strictEqual(output.length(), 16, 'output should contain a full block after finish=true');
+  });
+
+  it('ECB encrypt – insufficient input, finish false (early return)', function () {
+    // 8‑byte input, getInt32 must never be called.
+    input = new MockInput(8);
+    output = new MockOutput();
+
+    const result = mode.encrypt(input, output, false);
+    assert.strictEqual(result, true, 'should return true for insufficient data');
+    assert.strictEqual(output.length(), 0, 'output must stay empty');
+  });
+
+  it('ECB encrypt – insufficient input, finish true but empty input (early return)', function () {
+    input = new MockInput(0);
+    output = new MockOutput();
+
+    const result = mode.encrypt(input, output, true);
+    assert.strictEqual(result, true, 'should return true when no data even if finish=true');
+    assert.strictEqual(output.length(), 0, 'output must stay empty');
+  });
+
+  it('ECB encrypt – insufficient input, finish true with data (branch falls through)', function () {
+    // 8‑byte input but finish=true forces processing.
+    // Provide four 32‑bit ints (the method will read four regardless of length).
+    const ints = [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00];
+    input = new MockInput(8, ints);
+    output = new MockOutput();
+
+    const result = mode.encrypt(input, output, true);
+    assert.notStrictEqual(result, true, 'should process data when finish=true and length>0');
+
+    // Expected output = bitwise NOT of each int (XOR with 0xFFFFFFFF)
+    const expected = ints.map(v => (~v) >>> 0);
+    assert.deepStrictEqual(output.written, expected, 'output ints must be NOT‑ed');
+  });
+
+  it('ECB encrypt – sufficient input (exact blockSize)', function () {
+    // Use a cipher that adds 1 to each word.
+    fakeCipher = createFakeCipher(v => (v + 1) >>> 0);
+    mode = new node_forge.cipher.modes.ecb({
+      cipher: fakeCipher,
+      blockSize: 16
+    });
+
+    const ints = [0x00000001, 0x00000002, 0x00000003, 0x00000004];
+    input = new MockInput(16, ints);
+    output = new MockOutput();
+
+    const result = mode.encrypt(input, output, false);
+    assert.notStrictEqual(result, true, 'should encrypt the block');
+
+    const expected = ints.map(v => (v + 1) >>> 0);
+    assert.deepStrictEqual(output.written, expected, 'each word should be incremented by 1');
+  });
+
+  it('ECB encrypt – exact blockSize with finish true', function () {
+    // Cipher that adds 1 (same as previous test).
+    fakeCipher = createFakeCipher(v => (v + 1) >>> 0);
+    mode = new node_forge.cipher.modes.ecb({
+      cipher: fakeCipher,
+      blockSize: 16
+    });
+
     const ints = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    input = createMockBuffer({
-      length: 8,
-      data: ints
-    });
+    input = new MockInput(16, ints);
+    output = new MockOutput();
 
-    // use the invert cipher for deterministic expected output
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: invertCipher,
+    const result = mode.encrypt(input, output, true);
+    assert.notStrictEqual(result, true, 'should encrypt even when finish=true');
+
+    const expected = ints.map(v => (v + 1) >>> 0);
+    assert.deepStrictEqual(output.written, expected);
+  });
+
+  it('ECB encrypt – multiple blocks (single call processes only first block)', function () {
+    // Cipher that adds 1.
+    fakeCipher = createFakeCipher(v => (v + 1) >>> 0);
+    mode = new node_forge.cipher.modes.ecb({
+      cipher: fakeCipher,
       blockSize: 16
     });
 
-    const result = ecbMode.encrypt(input, output, true);
-    assert.notStrictEqual(result, true); // should not return true
-
-    // read back the four encrypted ints as unsigned values
-    const actual = readUnsignedInts(output, 4);
-    const expected = ints.map(v => (~v) >>> 0);
-    assert.deepStrictEqual(actual, expected);
-  });
-
-  it('should encrypt a full block when input length equals blockSize', function () {
-    const ints = [0xAAAAAAAA, 0xBBBBBBBB, 0xCCCCCCCC, 0xDDDDDDDD];
-    ints.forEach(w => input.putInt32(w));
-
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: invertCipher,
-      blockSize: 16
-    });
-
-    const result = ecbMode.encrypt(input, output, false);
-    assert.notStrictEqual(result, true);
-
-    const actual = readUnsignedInts(output, 4);
-    const expected = ints.map(v => (~v) >>> 0);
-    assert.deepStrictEqual(actual, expected);
-  });
-
-  it('should encrypt multiple blocks when input contains more than one block', function () {
     const ints = [
       0x01010101, 0x02020202, 0x03030303, 0x04040404,
       0x05050505, 0x06060606, 0x07070707, 0x08080808
     ];
-    ints.forEach(w => input.putInt32(w));
+    input = new MockInput(32, ints);
+    output = new MockOutput();
 
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: invertCipher,
-      blockSize: 16
-    });
+    const result = mode.encrypt(input, output, false);
+    assert.notStrictEqual(result, true, 'first block should be processed');
 
-    // Call encrypt repeatedly until the input buffer is empty.
-    while (input.length() > 0) {
-      const finish = input.length() <= 16; // true for the last block
-      ecbMode.encrypt(input, output, finish);
-    }
-
-    const actual = readUnsignedInts(output, ints.length);
-    const expected = ints.map(v => (~v) >>> 0);
-    assert.deepStrictEqual(actual, expected);
+    // Only first four ints are encrypted.
+    const expected = ints.slice(0, 4).map(v => (v + 1) >>> 0);
+    assert.deepStrictEqual(output.written, expected, 'output must contain only first block');
   });
 
-  it('should respect a custom blockSize of 8 bytes (2 ints)', function () {
-    const ints = [0x11223344, 0xAABBCCDD];
-    ints.forEach(w => input.putInt32(w));
-
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: invertCipher,
+  it('ECB encrypt – custom blockSize (8 bytes, i.e., 2 ints)', function () {
+    // Cipher that adds 1.
+    fakeCipher = createFakeCipher(v => (v + 1) >>> 0);
+    // instantiate with blockSize 8 (2 ints per block)
+    mode = new node_forge.cipher.modes.ecb({
+      cipher: fakeCipher,
       blockSize: 8
     });
 
-    const result = ecbMode.encrypt(input, output, false);
-    assert.notStrictEqual(result, true);
+    const ints = [0xAAAAAAAA, 0x55555555];
+    input = new MockInput(8, ints);
+    output = new MockOutput();
 
-    const actual = readUnsignedInts(output, 2);
-    const expected = ints.map(v => (~v) >>> 0);
-    assert.deepStrictEqual(actual, expected);
+    const result = mode.encrypt(input, output, false);
+    assert.notStrictEqual(result, true, 'should encrypt the custom‑size block');
+
+    const expected = ints.map(v => (v + 1) >>> 0);
+    assert.deepStrictEqual(output.written, expected);
   });
 
-  it('should encrypt only the first block when finish is false and extra data remains', function () {
+  it('ECB encrypt – missing cipher should throw when encrypt is invoked', function () {
+    // Create mode without a cipher.
+    mode = new node_forge.cipher.modes.ecb({
+      blockSize: 16
+    });
+
+    const ints = [0, 0, 0, 0];
+    input = new MockInput(16, ints);
+    output = new MockOutput();
+
+    assert.throws(() => {
+      mode.encrypt(input, output, false);
+    }, /undefined|TypeError/, 'encrypt should throw because this.cipher is undefined');
+  });
+
+  it('ECB encrypt – input longer than blockSize with finish true (process first block only)', function () {
+    // Cipher that adds 1.
+    fakeCipher = createFakeCipher(v => (v + 1) >>> 0);
+    mode = new node_forge.cipher.modes.ecb({
+      cipher: fakeCipher,
+      blockSize: 16
+    });
+
     const ints = [
-      0x11111111, 0x22222222, 0x33333333, 0x44444444, // first block
-      0x55555555 // leftover (4 bytes, total 20 bytes)
+      0x0A0A0A0A, 0x0B0B0B0B, 0x0C0C0C0C, 0x0D0D0D0D,
+      0x0E0E0E0E, 0x0F0F0F0F, 0x10101010, 0x11111111
     ];
-    ints.forEach(w => input.putInt32(w));
+    input = new MockInput(24, ints);
+    output = new MockOutput();
 
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: invertCipher,
-      blockSize: 16
-    });
+    const result = mode.encrypt(input, output, true);
+    assert.notStrictEqual(result, true, 'first block should be processed even with finish=true');
 
-    const result = ecbMode.encrypt(input, output, false);
-    assert.notStrictEqual(result, true);
-
-    // Verify only first four ints were written
-    const written = readUnsignedInts(output, 4);
-    const expected = ints.slice(0, 4).map(v => (~v) >>> 0);
-    assert.deepStrictEqual(written, expected);
-
-    // The input buffer should still contain the fifth int (read pointer advanced 16 bytes)
-    assert.strictEqual(input.read, 16);
+    const expected = ints.slice(0, 4).map(v => (v + 1) >>> 0);
+    assert.deepStrictEqual(output.written, expected);
   });
 
-  it('should throw when the ECB mode is constructed without a cipher', function () {
-    const ecbNoCipher = new node_forge.cipher.modes.ecb({ blockSize: 16 });
-    const ints = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    ints.forEach(w => input.putInt32(w));
+  it('ECB encrypt – real forge buffers with NOT‑cipher (full block)', function () {
+    // Re‑use the NOT‑cipher from beforeEach.
+    // Populate a real forge buffer with sequential bytes 0x00‑0x0F.
+    const realInput = node_forge.util.createBuffer();
+    for (let i = 0; i < 16; ++i) {
+      realInput.putByte(i);
+    }
+    const realOutput = node_forge.util.createBuffer();
 
-    assert.throws(() => {
-      ecbNoCipher.encrypt(input, output, false);
-    }, TypeError);
-  });
+    // encrypt; method returns undefined on success.
+    const ret = mode.encrypt(realInput, realOutput, false);
+    assert.notStrictEqual(ret, true, 'should process the block');
 
-  it('should throw when input buffer is null', function () {
-    assert.throws(() => {
-      ecbMode.encrypt(null, output, false);
-    }, TypeError);
-  });
+    // Verify each 32‑bit word is bitwise NOT of the original.
+    const expected = [];
+    const src = node_forge.util.createBuffer();
+    for (let i = 0; i < 16; ++i) src.putByte(i);
+    for (let i = 0; i < 4; ++i) {
+      const inWord = src.getInt32();
+      expected.push((~inWord) >>> 0);
+    }
 
-  it('should propagate errors thrown by input.getInt32 when finish is true', function () {
-    input = createMockBuffer({
-      length: 8,
-      getInt32: function () {
-        throw new Error('Buffer underflow');
-      }
-    });
-
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: invertCipher,
-      blockSize: 16
-    });
-
-    assert.throws(() => {
-      ecbMode.encrypt(input, output, true);
-    }, /Buffer underflow/);
-  });
-
-  it('should let exceptions thrown by the cipher propagate', function () {
-    const badCipher = {
-      encrypt: function () {
-        throw new Error('Simulated hardware failure');
-      },
-      decrypt: function () {}
-    };
-    const ecbBad = new node_forge.cipher.modes.ecb({
-      cipher: badCipher,
-      blockSize: 16
-    });
-
-    const ints = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    ints.forEach(w => input.putInt32(w));
-
-    assert.throws(() => {
-      ecbBad.encrypt(input, output, false);
-    }, /Simulated hardware failure/);
-  });
-
-  it('should throw when the supplied cipher lacks an encrypt function', function () {
-    const incompleteCipher = {}; // no encrypt
-    const ecbBad = new node_forge.cipher.modes.ecb({
-      cipher: incompleteCipher,
-      blockSize: 16
-    });
-
-    const ints = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    ints.forEach(w => input.putInt32(w));
-
-    assert.throws(() => {
-      ecbBad.encrypt(input, output, false);
-    }, TypeError);
-  });
-
-  it('should throw when output buffer is null', function () {
-    const ints = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    ints.forEach(w => input.putInt32(w));
-
-    assert.throws(() => {
-      ecbMode.encrypt(input, null, false);
-    }, TypeError);
-  });
-
-  it('should propagate errors thrown by output.putInt32', function () {
-    const badOutput = createMockBuffer({
-      putInt32: function () {
-        throw new Error('Write error');
-      }
-    });
-
-    const ints = [0x11111111, 0x22222222, 0x33333333, 0x44444444];
-    ints.forEach(w => input.putInt32(w));
-
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: invertCipher,
-      blockSize: 16
-    });
-
-    assert.throws(() => {
-      ecbMode.encrypt(input, badOutput, false);
-    }, /Write error/);
+    // read output words
+    const outWords = [];
+    for (let i = 0; i < 4; ++i) {
+      outWords.push(realOutput.getInt32() >>> 0);
+    }
+    assert.deepStrictEqual(outWords, expected);
   });
 });

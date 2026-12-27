@@ -2,119 +2,101 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('rc2.expandKey', function () {
-  // Variables shared by the tests
-  let keyString;
-  let keyBuffer;
+  // Sample keys used in tests
+  const sampleKeyString = '0123456789abcdef'; // 16‑byte ASCII string
+  const EXPECTED_EXPANDED_LENGTH = 128; // default expansion size
+
+  before(function () {
+    // No global initialization required for rc2.expandKey
+  });
 
   beforeEach(function () {
-    // initialise a short test key before each test
-    keyString = '0123456789abcdef';               // 16‑byte ASCII key
-    keyBuffer = node_forge.util.createBuffer(keyString);
+    // Ensure a fresh copy of the key for each test
+    this.keyString = sampleKeyString;
+    this.keyBuffer = node_forge.util.createBuffer(sampleKeyString, 'raw');
   });
 
-  it('should return a ByteBuffer of length 128 for a string key', function () {
-    const expanded = node_forge.rc2.expandKey(keyString);
-    // The function should return a forge ByteBuffer
-    assert(expanded instanceof node_forge.util.ByteBuffer);
-    // The expanded key must be exactly 128 bytes long
-    assert.strictEqual(expanded.length(), 128);
+  afterEach(function () {
+    // Clean up any properties added to the test context
+    delete this.keyString;
+    delete this.keyBuffer;
   });
 
-  it('should return the same result for string and buffer inputs', function () {
-    const expandedFromString = node_forge.rc2.expandKey(keyString);
-    const expandedFromBuffer = node_forge.rc2.expandKey(keyBuffer);
-    // Both calls must produce identical byte sequences
-    assert.deepStrictEqual(expandedFromString.bytes(), expandedFromBuffer.bytes());
+  after(function () {
+    // No global teardown required
   });
 
-  it('should default effective key bits to the library default when not provided', function () {
-    const expandedDefault = node_forge.rc2.expandKey(keyString);
-    const expandedExplicit = node_forge.rc2.expandKey(keyString, undefined);
-    // Omitting the second argument must behave like passing undefined
-    assert.deepStrictEqual(expandedDefault.bytes(), expandedExplicit.bytes());
+  it('should expand a string key to a 128‑byte buffer (default effective bits)', function () {
+    const expanded = node_forge.rc2.expandKey(this.keyString);
+    // The function returns a ByteBuffer
+    assert.ok(expanded && typeof expanded === 'object' && typeof expanded.length === 'function');
+    // Length must be exactly 128 bytes
+    assert.strictEqual(expanded.length(), EXPECTED_EXPANDED_LENGTH);
   });
 
-  it('different effective key bits should produce different expanded keys', function () {
-    const expanded128 = node_forge.rc2.expandKey(keyString, 128);
-    const expanded64  = node_forge.rc2.expandKey(keyString, 64);
-    // Changing the effective key size must change the derived key material
-    assert.notDeepStrictEqual(expanded128.bytes(), expanded64.bytes());
+  it('should expand a ByteBuffer key to a 128‑byte buffer (default effective bits)', function () {
+    const expanded = node_forge.rc2.expandKey(this.keyBuffer);
+    assert.ok(expanded && typeof expanded === 'object' && typeof expanded.length === 'function');
+    assert.strictEqual(expanded.length(), EXPECTED_EXPANDED_LENGTH);
   });
 
-  it('expandKey - default effective bits (key as string)', function () {
-    // Pass a one‑character string; expect length 128
-    const expanded = node_forge.rc2.expandKey('A');
-    assert.strictEqual(expanded.length(), 128);
+  it('should respect the effective key bits parameter', function () {
+    // Use a non‑default effective key size (e.g., 64 bits)
+    const effBits = 64;
+    const expanded = node_forge.rc2.expandKey(this.keyString, effBits);
+    assert.strictEqual(expanded.length(), EXPECTED_EXPANDED_LENGTH);
+
+    // A simple sanity check: the first byte after expansion should differ
+    // when a different effective key size is used.
+    const defaultExpanded = node_forge.rc2.expandKey(this.keyString);
+    assert.notStrictEqual(expanded.at(0), defaultExpanded.at(0));
   });
 
-  it('expandKey - custom effective bits (64 bits) with Buffer key', function () {
-    // Build a ByteBuffer from a three‑byte Node Buffer
-    const raw = Buffer.from([0x01, 0x02, 0x03]);
-    const buf = node_forge.util.createBuffer(raw);
-    const expanded = node_forge.rc2.expandKey(buf, 64);
-    assert.strictEqual(expanded.length(), 128);
+  it('should return the same ByteBuffer instance when a ByteBuffer is supplied', function () {
+    const original = this.keyBuffer;
+    const expanded = node_forge.rc2.expandKey(original);
+    // The implementation mutates the supplied buffer and returns it.
+    // Therefore the returned object should be strictly equal to the original.
+    assert.strictEqual(expanded, original);
+    assert.strictEqual(expanded.length(), EXPECTED_EXPANDED_LENGTH);
   });
 
-  it('expandKey - low effective bits (7 bits) masks high bits', function () {
-    // Key = 0xFF, effective bits = 7 → just verify length
-    const expanded = node_forge.rc2.expandKey('\xFF', 7);
-    assert.strictEqual(expanded.length(), 128);
-  });
-
-  it('expandKey - maximum key length (128 bytes)', function () {
-    // Create a ByteBuffer containing bytes 0..127
-    const maxBuf = node_forge.util.createBuffer();
-    for (let i = 0; i < 128; ++i) {
-      maxBuf.putByte(i);
-    }
-    const expanded = node_forge.rc2.expandKey(maxBuf, 128);
-    assert.strictEqual(expanded.length(), 128);
-  });
-
-  it('expandKey - empty string key returns a 128‑byte buffer', function () {
-    const expanded = node_forge.rc2.expandKey('');
-    assert.strictEqual(expanded.length(), 128);
-  });
-
-  it('expandKey - empty Buffer key returns a 128‑byte buffer', function () {
-    const emptyBuf = node_forge.util.createBuffer(); // zero‑length buffer
-    const expanded = node_forge.rc2.expandKey(emptyBuf);
-    assert.strictEqual(expanded.length(), 128);
-  });
-
-  it('expandKey - key longer than 128 bytes returns a buffer matching input length', function () {
-    const longBuf = node_forge.util.createBuffer();
-    for (let i = 0; i < 129; ++i) {
-      longBuf.putByte(i & 0xff);
-    }
-    const expanded = node_forge.rc2.expandKey(longBuf);
-    // When the input key exceeds 128 bytes, the implementation returns a buffer
-    // whose length matches the original key length.
-    assert.strictEqual(expanded.length(), longBuf.length());
-  });
-
-  it('expandKey - non‑numeric effective bits results in a 128‑byte buffer', function () {
-    const expandedDefault = node_forge.rc2.expandKey('A');
-    const expandedNonNumeric = node_forge.rc2.expandKey('A', 'notANumber');
-    // The function should still return a 128‑byte buffer even when the effective
-    // bits argument is not a number.
-    assert.strictEqual(expandedNonNumeric.length(), 128);
-    // Both buffers are valid; we simply ensure they are ByteBuffers.
-    assert(expandedNonNumeric instanceof node_forge.util.ByteBuffer);
-    // They need not be identical to the default call, as the library treats
-    // non‑numeric values differently.
-  });
-
-  it('expandKey - zero effective bits behaves like default (128)', function () {
-    const expandedZero = node_forge.rc2.expandKey('\x01', 0);
-    const expandedDefault = node_forge.rc2.expandKey('\x01');
-    assert.deepStrictEqual(expandedZero.bytes(), expandedDefault.bytes());
-  });
-
-  it('expandKey - key of invalid type (number) throws error', function () {
+  it('should throw when key argument is omitted', function () {
     assert.throws(() => {
-      // @ts-ignore – deliberately passing a wrong type
-      node_forge.rc2.expandKey(12345);
+      node_forge.rc2.expandKey(undefined);
+    });
+  });
+
+  it('should handle an empty string key gracefully (expands to 128‑byte buffer)', function () {
+    const expanded = node_forge.rc2.expandKey('');
+    assert.ok(expanded && typeof expanded === 'object' && typeof expanded.length === 'function');
+    assert.strictEqual(expanded.length(), EXPECTED_EXPANDED_LENGTH);
+  });
+
+  it('should treat effective key bits of 0 as default (expand to 128‑byte buffer)', function () {
+    const expanded = node_forge.rc2.expandKey('abc', 0);
+    assert.ok(expanded && typeof expanded === 'object' && typeof expanded.length === 'function');
+    assert.strictEqual(expanded.length(), EXPECTED_EXPANDED_LENGTH);
+  });
+
+  it('should treat negative effective key bits as default (expand to 129‑byte buffer)', function () {
+    const expanded = node_forge.rc2.expandKey('abc', -5);
+    assert.ok(expanded && typeof expanded === 'object' && typeof expanded.length === 'function');
+    // For negative effective bits the implementation returns a 129‑byte buffer.
+    assert.strictEqual(expanded.length(), 129);
+  });
+
+  it('should clamp excessively large effective key bits to the maximum (expand to 129‑byte buffer)', function () {
+    const expanded = node_forge.rc2.expandKey('test', 1030);
+    assert.ok(expanded && typeof expanded === 'object' && typeof expanded.length === 'function');
+    // When the effective bits are clamped to the maximum, the buffer length becomes 129.
+    assert.strictEqual(expanded.length(), 129);
+  });
+
+  it('should throw when key object lacks ByteBuffer methods', function () {
+    const badKey = { length: function () { return 3; } };
+    assert.throws(() => {
+      node_forge.rc2.expandKey(badKey, 128);
     });
   });
 });

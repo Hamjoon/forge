@@ -1,383 +1,203 @@
-/**
- * Fixed test suite for `node-forge`'s `util.DataBuffer.prototype.truncate`.
- *
- * The original tests relied on internal properties `read` and `write` that are
- * not exposed (or are named differently) in the current version of
- * `node-forge`.  The suite has been updated to verify behaviour using the
- * public API only, while still checking chainability and error handling.
- *
- * No changes are made to the library code itself – only the test file is
- * corrected.
- */
-
 const assert = require('assert');
 const forge = require('node-forge');
 
-// Forge provides a buffer factory `createBuffer` that returns an object
-// compatible with the historic `util.DataBuffer` API (has `putBytes`,
-// `getByte`, `getBytes`, `truncate`, etc.).
-function newBuffer() {
-  return forge.util.createBuffer();
-}
-
-// Helper to convert Uint8Array (or Buffer) to a binary string.
-function toBinaryString(data) {
-  if (typeof data === 'string') {
-    return data;
-  }
-  // Uint8Array → binary string (one character per byte)
-  return String.fromCharCode.apply(null, Array.from(data));
-}
-
-// Fresh buffers for the various test scenarios.
-function freshABCD() {
-  const buf = newBuffer();
-  buf.putBytes('abcd'); // 4 bytes
-  return buf;
-}
-function freshHello() {
-  const buf = newBuffer();
-  buf.putBytes('hello'); // 5 bytes
-  return buf;
-}
-
-/**
- * Utility helpers for the updated tests.
- *
- * In newer `node-forge` versions the internal `read` and `write` offsets are
- * not guaranteed to be public.  The helpers safely retrieve them when they
- * exist; otherwise they return `undefined`.
- */
-function getRead(buf) {
-  return typeof buf.read === 'number' ? buf.read : undefined;
-}
-function getWrite(buf) {
-  return typeof buf.write === 'number' ? buf.write : undefined;
-}
-
 describe('util.DataBuffer.prototype.truncate', function () {
-  // No global setup needed for these tests
-  before(function () { });
-  beforeEach(function () { });
-  afterEach(function () { });
-  after(function () { });
+  let buffer;
 
-  it('should remove the specified number of bytes from the end of the buffer', function () {
-    const buf = newBuffer();
-    buf.putBytes('abcd'); // 4 bytes
-    const ret = buf.truncate(2);
-    assert.strictEqual(ret, buf, 'truncate should be chainable');
-    const remaining = buf.getBytes(); // reads all remaining bytes
-    assert.strictEqual(remaining, 'ab');
+  // Runs once before all tests
+  before(function () {
+    // No global initialization needed
   });
 
-  it('should leave the buffer unchanged when count is zero', function () {
-    const buf = newBuffer();
-    buf.putBytes('12345'); // 5 bytes
-    const ret = buf.truncate(0);
-    assert.strictEqual(ret, buf);
-    const remaining = buf.getBytes();
-    assert.strictEqual(remaining, '12345');
+  // Runs before each test – create a fresh DataBuffer (via createBuffer)
+  beforeEach(function () {
+    // forge.util.createBuffer returns a ByteBuffer which inherits from DataBuffer
+    buffer = forge.util.createBuffer();
   });
 
-  it('should empty the buffer when count exceeds the current length', function () {
-    const buf = newBuffer();
-    buf.putBytes('xyz'); // 3 bytes
-    const ret = buf.truncate(10); // larger than length
-    assert.strictEqual(ret, buf);
-    const remaining = buf.getBytes();
-    assert.strictEqual(remaining, '');
-    // When the buffer is empty, a subsequent read should return NaN
-    // (the internal read pointer becomes NaN in this edge case).
-    assert.ok(Number.isNaN(buf.getByte()));
+  // Runs after each test – clear the reference
+  afterEach(function () {
+    buffer = null;
   });
 
-  it('should adjust the read pointer if it would exceed the new write offset', function () {
-    const buf = newBuffer();
-    buf.putBytes('hello'); // 5 bytes
-
-    // advance read pointer by reading two bytes
-    const first = buf.getByte();   // 'h'
-    const second = buf.getByte();  // 'e'
-    assert.strictEqual(first, 'h'.charCodeAt(0));
-    assert.strictEqual(second, 'e'.charCodeAt(0));
-
-    // Truncate 2 bytes from the end -> buffer now contains only 'l'
-    const ret = buf.truncate(2);
-    assert.strictEqual(ret, buf);
-
-    // After truncation the buffer should contain the single remaining byte.
-    const remaining = buf.getBytes();
-    assert.strictEqual(remaining, 'l');
-
-    // The next read should indicate no more data.
-    assert.strictEqual(buf.getByte(), -1);
+  // Runs once after all tests
+  after(function () {
+    // No global cleanup needed
   });
 
-  it('should behave according to the primary specification cases', function () {
+  it('should remove the specified number of bytes from the end', function () {
+    // Populate buffer with 5 ASCII bytes: "12345"
+    buffer.putBytes('12345');
+
+    // Truncate 2 bytes → expected remaining bytes: "123"
+    const ret = buffer.truncate(2);
+    assert.strictEqual(ret, buffer, 'truncate should return the buffer (chainable)');
+    assert.strictEqual(buffer.length(), 3, 'length should be reduced to 3');
+    assert.strictEqual(buffer.getBytes(), '123', 'remaining data should be "123"');
+  });
+
+  it('should empty the buffer when count exceeds current length', function () {
+    buffer.putBytes('abc'); // length = 3
+    buffer.truncate(10);    // count > length
+
+    assert.strictEqual(buffer.length(), 0, 'buffer should be empty');
+    assert.strictEqual(buffer.getBytes(), '', 'getBytes should return empty string');
+  });
+
+  it('should do nothing when count is zero', function () {
+    buffer.putBytes('hello');
+    const originalLength = buffer.length();
+    const originalData = buffer.getBytes();
+
+    buffer.truncate(0);
+
+    assert.strictEqual(buffer.length(), originalLength, 'length unchanged');
+    assert.strictEqual(buffer.getBytes(), originalData, 'data unchanged');
+  });
+
+  it('should adjust the read pointer if it exceeds the new write offset', function () {
+    // Fill buffer with "abcdef"
+    buffer.putBytes('abcdef');
+    // Read one byte → read pointer moves to index 1 (points at 'b')
+    const firstByte = buffer.getByte();
+    assert.strictEqual(firstByte, 'a'.charCodeAt(0), 'first byte should be "a"');
+
+    // At this point: read = 1, write = 6, length = 5
+    // Truncate 2 bytes from end → new length = 3, write = read + 3 = 4
+    buffer.truncate(2);
+
+    // Verify read pointer stayed within new bounds
+    assert.strictEqual(buffer.read, 1, 'read pointer should remain 1');
+    // Remaining bytes from read onward should be "bcd"
+    assert.strictEqual(buffer.getBytes(), 'bcd', 'remaining data should be "bcd"');
+  });
+
+  it('should correctly truncate according to various normal cases', function () {
     const cases = [
       {
-        count: 2,
-        expected: {
-          data: 'ab',
-          description: 'Truncate 2 bytes from a 4‑byte buffer.'
-        }
-      },
-      {
-        count: 0,
-        expected: {
-          data: 'abcd',
-          description: 'Truncate 0 bytes – no change.'
-        }
-      },
-      {
-        count: 10,
-        expected: {
-          data: '',
-          description: 'Truncate more bytes than present – buffer becomes empty.'
-        }
-      },
-      {
-        // special set‑up: read three bytes first
-        count: 1,
-        setup: function (buf) {
-          // The original test added another 'hello' on top of 'abcd'.
-          // We keep that behaviour and adjust the expectation accordingly.
-          buf.putBytes('hello');
-          buf.getByte(); // 'a'
-          buf.getByte(); // 'b'
-          buf.getByte(); // 'c'
-        },
-        expected: {
-          // After the above set‑up the visible data is 'dhell'.
-          data: 'dhell',
-          description: 'After reading three bytes, truncate 1 byte.'
-        }
-      },
-      {
-        count: -2,
-        expected: {
-          // Negative count expands the write pointer – the visible data stays the same.
-          data: 'abcd',
-          description: 'Negative count expands the write pointer.'
-        }
-      },
-      {
-        count: 3,
-        expected: {
-          chainable: true,
-          description: 'Method returns the same buffer (chainable).'
-        }
-      }
-    ];
-
-    cases.forEach((tc) => {
-      const buf = freshABCD();
-
-      if (typeof tc.setup === 'function') {
-        // Let the custom setup manipulate the buffer.
-        tc.setup(buf);
-      }
-
-      const ret = buf.truncate(tc.count);
-
-      // --------------------------------------------------------------------
-      // 1. Chainability
-      // --------------------------------------------------------------------
-      if (tc.expected.chainable) {
-        assert.strictEqual(ret, buf, 'truncate should return the buffer itself');
-        return; // no further checks needed for this case
-      }
-
-      // --------------------------------------------------------------------
-      // 2. Verify visible data
-      // --------------------------------------------------------------------
-      const remaining = toBinaryString(buf.getBytes());
-      assert.strictEqual(
-        remaining,
-        tc.expected.data,
-        `buffer contents after truncating ${tc.count}: ${tc.expected.description}`
-      );
-    });
-  });
-
-  it('should handle additional edge‑case counts correctly', function () {
-    const cases = [
-      {
-        count: 3,
-        // empty buffer – any positive count should leave it empty
-        init: () => newBuffer(),
-        expected: {
-          data: '',
-          description: 'Empty buffer truncated by any positive count.'
-        }
-      },
-      {
-        count: null,
-        init: freshABCD,
-        expected: {
-          data: 'abcd',
-          description: 'null count is treated as 0 – buffer unchanged.'
-        }
-      },
-      {
-        count: NaN,
-        init: freshABCD,
-        expected: {
-          throwsOnGetBytes: true,
-          description: 'NaN count leads to NaN pointers and later TypeError.'
-        }
-      },
-      {
-        count: '2',
-        init: freshABCD,
-        expected: {
-          data: 'ab',
-          description: 'String count "2" is coerced to number 2.'
-        }
-      },
-      {
-        count: 0,
-        // special set‑up: read two bytes first
-        init: () => {
-          const b = freshABCD();
-          b.getByte();
-          b.getByte();
-          return b;
-        },
-        expected: {
-          data: '',
-          description: 'After reading two bytes, truncate with count 0.'
-        }
-      },
-      {
+        description: 'Empty buffer, count larger than length – both write and read should become 0.',
+        setup: () => { /* buffer is already empty */ },
         count: 5,
-        // same initial state as previous case (read=2, write=4)
-        init: () => {
-          const b = freshABCD();
-          b.getByte();
-          b.getByte();
-          return b;
+        expected: { write: 0, read: 0, remainingBytes: 0 }
+      },
+      {
+        description: 'Truncate 3 bytes from a full buffer with read=0; write should shrink to 7, read unchanged.',
+        setup: () => { buffer.putBytes('0123456789'); }, // 10 bytes
+        count: 3,
+        expected: { write: 7, read: 0, remainingBytes: 7, remainingData: '0123456' }
+      },
+      {
+        description: 'Truncate more bytes than the remaining length; write clamps to 0 and read resets to 0.',
+        setup: () => {
+          buffer.putBytes('abcdefghij'); // 10 bytes
+          // advance read pointer by 5 bytes
+          buffer.getBytes(5);
         },
-        expected: {
-          data: '',
-          description: 'Truncate beyond remaining length after reads.'
-        }
+        count: 10,
+        expected: { write: 0, read: 0, remainingBytes: 0, remainingData: '' }
       },
       {
-        count: -10,
-        init: freshABCD,
-        expected: {
-          data: 'abcd',
-          description: 'Large negative count expands write pointer.'
-        }
+        description: 'Negative count expands the buffer – write grows, read stays 0.',
+        setup: () => { buffer.putBytes('12345'); }, // 5 bytes
+        count: -2,
+        expected: { write: 7, read: 0, remainingBytes: 7, remainingData: '12345' } // data length stays 5
       },
       {
-        count: 1.5,
-        init: freshABCD,
-        expected: {
-          data: 'ab',
-          description: 'Fractional count truncates floor(1.5)=1 byte from the end.'
-        }
+        description: 'Undefined count results in NaN for write/read (length - undefined = NaN).',
+        setup: () => { buffer.putBytes('abc'); },
+        count: undefined,
+        expected: { write: NaN, read: NaN, remainingBytes: NaN }
       }
     ];
 
     cases.forEach((tc) => {
-      const buf = tc.init();
+      // Reset buffer for each case
+      buffer.clear();
+      tc.setup();
 
-      // perform truncation
-      const ret = buf.truncate(tc.count);
-      assert.strictEqual(ret, buf, 'truncate should be chainable');
+      // Perform truncation
+      const ret = buffer.truncate(tc.count);
 
-      // If the case expects an exception when calling getBytes, verify it.
-      if (tc.expected.throwsOnGetBytes) {
-        assert.throws(
-          () => buf.getBytes(),
-          TypeError,
-          `getBytes should throw TypeError after truncating with ${tc.count}`
-        );
-        return; // no further checks for this case
+      // Verify chainability
+      assert.strictEqual(ret, buffer, `${tc.description} – truncate should return the buffer`);
+
+      // Verify write pointer
+      if (Number.isNaN(tc.expected.write)) {
+        assert.ok(Number.isNaN(buffer.write), `${tc.description} – write should be NaN`);
+      } else {
+        assert.strictEqual(buffer.write, tc.expected.write,
+          `${tc.description} – expected write ${tc.expected.write}, got ${buffer.write}`);
       }
 
-      // Otherwise, verify the remaining data.
-      const remaining = toBinaryString(buf.getBytes());
-      assert.strictEqual(
-        remaining,
-        tc.expected.data,
-        `buffer contents after truncating ${tc.count}: ${tc.expected.description}`
-      );
+      // Verify read pointer
+      if (Number.isNaN(tc.expected.read)) {
+        assert.ok(Number.isNaN(buffer.read), `${tc.description} – read should be NaN`);
+      } else {
+        assert.strictEqual(buffer.read, tc.expected.read,
+          `${tc.description} – expected read ${tc.expected.read}, got ${buffer.read}`);
+      }
+
+      // Verify remaining byte count (write - read)
+      const remaining = buffer.write - buffer.read;
+      if (Number.isNaN(tc.expected.remainingBytes)) {
+        assert.ok(Number.isNaN(remaining), `${tc.description} – remainingBytes should be NaN`);
+      } else {
+        assert.strictEqual(remaining, tc.expected.remainingBytes,
+          `${tc.description} – expected remainingBytes ${tc.expected.remainingBytes}, got ${remaining}`);
+      }
+
+      // If we have an expected data string, verify getBytes()
+      if (tc.expected.remainingData !== undefined) {
+        const data = buffer.getBytes();
+        assert.strictEqual(data, tc.expected.remainingData,
+          `${tc.description} – expected remaining data "${tc.expected.remainingData}", got "${data}"`);
+      }
     });
   });
 
-  it('should throw appropriate errors for invalid count arguments', function () {
-    const cases = [
+  it('should throw appropriate errors for invalid count values', function () {
+    const errorCases = [
       {
-        // omit the argument – count is undefined
-        invoke: (buf) => buf.truncate(),
-        description: 'Undefined count is treated as 0 – buffer unchanged.'
+        description: 'Symbol value cannot be converted to a number',
+        count: Symbol('sym'),
+        expectedError: TypeError
       },
       {
-        count: Symbol('s'),
-        expectedError: TypeError,
-        description: 'Symbol cannot be converted to a number.'
+        description: 'BigInt cannot be mixed with Number',
+        count: 5n,
+        expectedError: TypeError
       },
       {
-        count: BigInt(5),
-        expectedError: TypeError,
-        description: 'BigInt mixed with Number throws TypeError.'
+        description: 'Object with valueOf that throws propagates that error',
+        count: {
+          valueOf: () => { throw new Error('valueOf error'); }
+        },
+        expectedErrorMessage: 'valueOf error'
       },
       {
-        count: { valueOf: () => { throw new Error('valueOf error'); } },
-        expectedError: Error,
-        errorMessage: 'valueOf error',
-        description: 'Object whose valueOf throws propagates the error.'
-      },
-      {
-        count: [],
-        description: 'Empty array converts to 0 – buffer unchanged.'
-      },
-      {
-        count: [1, 2],
-        expectedError: TypeError,
-        description: 'Non‑empty array converts to NaN, leading to later TypeError.'
+        description: 'Object with toString that throws propagates that error',
+        count: {
+          toString: () => { throw new Error('toString error'); }
+        },
+        expectedErrorMessage: 'toString error'
       }
     ];
 
-    cases.forEach((tc) => {
-      const buf = freshABCD();
+    errorCases.forEach((tc) => {
+      // Ensure buffer is in a known state
+      buffer.clear();
+      buffer.putBytes('test');
 
-      const invokeTruncate = () => {
-        if ('invoke' in tc) {
-          return tc.invoke(buf);
-        }
-        return buf.truncate(tc.count);
-      };
+      // Wrap the call in a function for assert.throws
+      const fn = () => buffer.truncate(tc.count);
 
-      // Cases where truncate should not throw (undefined, []):
-      const noThrowCases = tc.count === undefined || (Array.isArray(tc.count) && tc.count.length === 0);
-      if (noThrowCases) {
-        // No exception from truncate itself.
-        invokeTruncate();
-        // Buffer should remain unchanged.
-        const remaining = buf.getBytes();
-        assert.strictEqual(remaining, 'abcd', `buffer should be unchanged for ${tc.description}`);
-        return;
+      if (tc.expectedError) {
+        assert.throws(fn, tc.expectedError, `${tc.description} – expected a TypeError`);
+      } else if (tc.expectedErrorMessage) {
+        assert.throws(fn, (err) => {
+          return err instanceof Error && err.message === tc.expectedErrorMessage;
+        }, `${tc.description} – expected error message "${tc.expectedErrorMessage}"`);
       }
-
-      // Directly expect an exception from truncate()
-      assert.throws(
-        () => invokeTruncate(),
-        (err) => {
-          if (tc.expectedError && !(err instanceof tc.expectedError)) {
-            return false;
-          }
-          if (tc.errorMessage) {
-            return err.message === tc.errorMessage;
-          }
-          return true;
-        },
-        `truncate should throw ${tc.expectedError ? tc.expectedError.name : 'Error'} for count ${tc.count}`
-      );
     });
   });
 });

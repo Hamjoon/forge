@@ -2,71 +2,79 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.ByteBuffer.prototype.fillWithByte', function () {
+  /** Buffer instance used in each test */
   let buf;
 
-  // Create a fresh ByteBuffer before each test
+  /** Create a fresh ByteBuffer before every test */
   beforeEach(function () {
-    // ByteBuffer is an alias for ByteStringBuffer
+    // util.ByteBuffer is an alias for ByteStringBuffer
     buf = new node_forge.util.ByteBuffer();
   });
 
+  /** Clean up after each test (not strictly required but keeps the suite tidy) */
   afterEach(function () {
-    // Explicitly clear the buffer (not required but keeps the pattern)
-    if (typeof buf.clear === 'function') {
+    if (buf && typeof buf.clear === 'function') {
       buf.clear();
     }
   });
 
-  it('should fill an empty buffer with the given byte repeated n times', function () {
+  it('should fill the buffer with the given byte repeated n times', function () {
     // 0x41 == 'A'
-    const result = buf.fillWithByte(0x41, 5);
-    // method should be chainable
-    assert.strictEqual(result, buf, 'fillWithByte should return the buffer itself');
+    buf.fillWithByte(0x41, 5);
+    const result = buf.bytes(); // binary string
 
-    // Verify internal data length and content
-    assert.strictEqual(buf.length(), 5, 'buffer length should be 5');
-    assert.strictEqual(buf.getBytes(), 'AAAAA', 'buffer content should be five "A"s');
-  });
-
-  it('should correctly handle n = 0 (buffer becomes empty)', function () {
-    // Pre‑populate buffer with some data
-    buf.putBytes('hello');
-    const before = buf.getBytes(); // capture current content
-
-    buf.fillWithByte(0xFF, 0); // fill with any byte, count 0
-
-    // According to the current implementation, n = 0 clears the buffer.
-    // Adjust the expectations to match that behavior.
-    assert.strictEqual(buf.getBytes(), '', 'buffer should be empty when n is 0');
-    assert.strictEqual(buf.length(), 0, 'length should be 0 when n is 0');
-  });
-
-  it('should append to existing data', function () {
-    buf.putBytes('foo'); // existing data
-    buf.fillWithByte(0x62, 3); // 0x62 == 'b'
-
-    // The implementation repeats the same byte, so we expect 'foobbb'.
-    assert.strictEqual(buf.getBytes(), 'foobbb', 'buffer should contain original data followed by filled bytes');
-    assert.strictEqual(buf.length(), 6, 'buffer length should reflect original + filled bytes');
-  });
-
-  it('should correctly fill large counts using the binary‑doubling algorithm', function () {
-    // 0x30 == '0'
-    const count = 37; // non‑power‑of‑two to exercise both branches
-    buf.fillWithByte(0x30, count);
-    const expected = '0'.repeat(count);
-    assert.strictEqual(buf.length(), count, 'buffer length should equal count');
-    assert.strictEqual(buf.getBytes(), expected, 'buffer content should be the repeated byte');
-  });
-
-  it('should work with byte value 0 (null byte)', function () {
-    const count = 4;
-    buf.fillWithByte(0x00, count);
-    const result = buf.getBytes();
-    // result should be a string of length 4 containing null characters
-    assert.strictEqual(result.length, count, 'length should be correct for null bytes');
-    for (let i = 0; i < count; ++i) {
-      assert.strictEqual(result.charCodeAt(i), 0, `byte ${i} should be null (0)`);
+    assert.strictEqual(result.length, 5, 'buffer length should be 5');
+    for (let i = 0; i < 5; ++i) {
+      assert.strictEqual(
+        result.charCodeAt(i),
+        0x41,
+        `byte at position ${i} should be 0x41`
+      );
     }
+  });
+
+  it('should return the buffer itself for chaining', function () {
+    const ret = buf.fillWithByte(0x42, 3); // 0x42 == 'B'
+    assert.strictEqual(ret, buf, 'method should return the same buffer instance');
+
+    // chain multiple calls
+    buf
+      .fillWithByte(0x43, 2) // 'C'
+      .fillWithByte(0x44, 1); // 'D'
+
+    const expected = String.fromCharCode(
+      0x42, 0x42, 0x42, // three B's
+      0x43, 0x43,       // two C's
+      0x44              // one D
+    );
+    assert.strictEqual(buf.bytes(), expected);
+  });
+
+  it('should handle n = 0 without modifying the buffer', function () {
+    buf.fillWithByte(0x55, 0);
+    assert.strictEqual(buf.bytes(), '', 'buffer should remain empty when n is 0');
+  });
+
+  it('should correctly handle a large count', function () {
+    const n = 1024;
+    buf.fillWithByte(0x7F, n);
+    assert.strictEqual(buf.length(), n, `buffer length should be ${n}`);
+
+    const data = buf.bytes();
+    // spot‑check first and last byte
+    assert.strictEqual(data.charCodeAt(0), 0x7F, 'first byte should be 0x7F');
+    assert.strictEqual(
+      data.charCodeAt(n - 1),
+      0x7F,
+      'last byte should be 0x7F'
+    );
+  });
+
+  it('should work correctly after other writes', function () {
+    buf.putByte(0x01);          // start with a single byte 0x01
+    buf.fillWithByte(0x02, 2);  // then two bytes of 0x02
+
+    const expected = String.fromCharCode(0x01, 0x02, 0x02);
+    assert.strictEqual(buf.bytes(), expected);
   });
 });

@@ -2,123 +2,94 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.DataBuffer.prototype.putInt16Le', function () {
-  let buffer;
+  let buf;
 
+  // Runs once before all tests
+  before(function () {
+    // No global setup required
+  });
+
+  // Runs before each test – create a fresh DataBuffer instance
   beforeEach(function () {
-    // Create a fresh DataBuffer before each test
-    buffer = new node_forge.util.DataBuffer();
+    buf = new node_forge.util.DataBuffer();
   });
 
+  // Runs after each test – clear the buffer (good practice, though not strictly needed)
   afterEach(function () {
-    // Cleanup reference
-    buffer = null;
-  });
-
-  // Helper to get only the written portion of the buffer as hex
-  function writtenHex(buf) {
-    // toHex() returns the whole internal buffer (filled with zeros after the written part).
-    // Slice it to the actual length that has been written.
-    return buf.toHex().slice(0, buf.length() * 2);
-  }
-
-  // Compute the expected little‑endian hex representation that `putInt16Le`
-  // will produce for a given input value.
-  function expectedLittleEndianHex(value) {
-    // Coerce to a number the same way `node-forge` does.
-    // `Number(undefined)` and `Number({})` are NaN, which ends up as 0.
-    let num = Number(value);
-    if (!Number.isFinite(num)) {
-      num = 0;
+    if (buf && typeof buf.clear === 'function') {
+      buf.clear();
     }
-    // Keep only the low 16 bits.
-    num = num & 0xFFFF;
-
-    // Little‑endian byte order: low byte first, then high byte.
-    const low = (num & 0xFF).toString(16).padStart(2, '0');
-    const high = ((num >> 8) & 0xFF).toString(16).padStart(2, '0');
-    return low + high;
-  }
-
-  it('should write a positive 16‑bit integer in little‑endian order', function () {
-    // 0x1234 should be stored as 0x34 0x12
-    buffer.putInt16Le(0x1234);
-    // Verify length increased by 2 bytes
-    assert.strictEqual(buffer.length(), 2);
-    // Verify raw bytes (only the written part)
-    const hex = writtenHex(buffer); // should be '3412'
-    assert.strictEqual(hex, '3412');
-    // Verify reading back yields the original value
-    const readBack = buffer.getInt16Le();
-    assert.strictEqual(readBack, 0x1234);
+    buf = null;
   });
 
-  it('should correctly handle the maximum unsigned 16‑bit value (0xFFFF)', function () {
-    buffer.putInt16Le(0xFFFF);
-    assert.strictEqual(buffer.length(), 2);
-    const hex = writtenHex(buffer); // should be 'ffff'
-    assert.strictEqual(hex, 'ffff');
-    const readBack = buffer.getInt16Le();
-    // DataView.getInt16 returns signed, so -1 is expected
-    assert.strictEqual(readBack, -1);
+  // Runs once after all tests
+  after(function () {
+    // No global teardown required
   });
 
-  it('should correctly handle a negative 16‑bit integer', function () {
-    // -12345 in 16‑bit two’s complement is 0xCFC7
-    buffer.putInt16Le(-12345);
-    assert.strictEqual(buffer.length(), 2);
-    const hex = writtenHex(buffer); // should be 'c7cf' (little‑endian)
-    assert.strictEqual(hex, 'c7cf');
-    const readBack = buffer.getInt16Le();
-    assert.strictEqual(readBack, -12345);
+  it('should write a 16‑bit integer in little‑endian order', function () {
+    buf.putInt16Le(0x1234);
+    // Expected byte order: 0x34 0x12 => hex string "3412"
+    assert.strictEqual(buf.toHex(), '3412');
+    // Length should be 2 bytes
+    assert.strictEqual(buf.length(), 2);
   });
 
-  it('should allow chaining and not affect subsequent writes', function () {
-    // Chain multiple puts
-    buffer.putInt16Le(0x0001).putInt16Le(0x0203);
-    assert.strictEqual(buffer.length(), 4);
-    // Expected little‑endian byte sequence: 01 00 03 02
-    const hex = writtenHex(buffer);
-    assert.strictEqual(hex, '01000302');
-    // Read back values in order
-    const first = buffer.getInt16Le();
-    const second = buffer.getInt16Le();
-    assert.strictEqual(first, 0x0001);
-    assert.strictEqual(second, 0x0203);
+  it('should return the buffer instance for chaining', function () {
+    const ret = buf.putInt16Le(0xABCD);
+    assert.strictEqual(ret, buf, 'Method should return the same buffer instance');
+    // Verify the content as well
+    assert.strictEqual(buf.toHex(), 'cdab');
   });
 
-  it('should handle non‑numeric inputs without throwing (they are coerced to a number)', function () {
-    const invalidCases = [
-      { value: undefined, description: 'undefined' },
-      { value: '1234',    description: 'string' },
-      { value: {},        description: 'object' }
-    ];
-
-    invalidCases.forEach(testCase => {
-      // Each call should not throw; the value is coerced to a number.
-      buffer.putInt16Le(testCase.value);
-      assert.strictEqual(buffer.length(), 2,
-        `Length should be 2 after writing ${testCase.description}`);
-
-      // Compute the expected hex based on how node-forge coerces the value.
-      const expectedHex = expectedLittleEndianHex(testCase.value);
-      const hex = writtenHex(buffer);
-      assert.strictEqual(hex, expectedHex,
-        `Hex output should be '${expectedHex}' for ${testCase.description}`);
-
-      // Reset buffer for the next iteration.
-      buffer = new node_forge.util.DataBuffer();
-    });
+  it('should correctly handle negative numbers (signed 16‑bit)', function () {
+    // -1 as a signed 16‑bit integer is 0xFFFF
+    buf.putInt16Le(-1);
+    assert.strictEqual(buf.toHex(), 'ffff');
+    assert.strictEqual(buf.length(), 2);
   });
 
-  it('should throw appropriate errors when internal state is corrupted', function () {
-    // Corrupt the internal write pointer to a non‑numeric value.
-    // This forces accommodate() to compute an invalid length and throw.
-    buffer.write = 'abc';
-    assert.throws(
-      () => { buffer.putInt16Le(0); },
-      // The error can be a TypeError or RangeError depending on the engine.
-      err => err instanceof TypeError || err instanceof RangeError,
-      'Expected error when buffer.write is corrupted'
-    );
+  it('should append data on successive calls', function () {
+    buf.putInt16Le(0x0001).putInt16Le(0x0203);
+    // 0x0001 => 01 00, 0x0203 => 03 02 => combined hex "01000302"
+    assert.strictEqual(buf.toHex(), '01000302');
+    assert.strictEqual(buf.length(), 4);
+  });
+
+  it('should work with values that require sign‑extension', function () {
+    // 0x8000 is the smallest negative number in signed 16‑bit (-32768)
+    buf.putInt16Le(0x8000);
+    // Little‑endian representation: 0x00 0x80 => "0080"
+    assert.strictEqual(buf.toHex(), '0080');
+    assert.strictEqual(buf.length(), 2);
+  });
+
+  it('should truncate values larger than 16 bits (overflow)', function () {
+    // Only the low 16 bits are stored; 0x123456 => 0x3456
+    buf.putInt16Le(0x123456);
+    // Little‑endian: 0x56 0x34 => "5634"
+    assert.strictEqual(buf.toHex(), '5634');
+    assert.strictEqual(buf.length(), 2);
+  });
+
+  it('should coerce non‑integer numbers by truncating the fractional part', function () {
+    // 0x1234.9 should be treated as 0x1234 (fractional part discarded)
+    buf.putInt16Le(0x1234 + 0.9);
+    assert.strictEqual(buf.toHex(), '3412');
+    assert.strictEqual(buf.length(), 2);
+  });
+
+  it('should handle zero correctly', function () {
+    buf.putInt16Le(0);
+    assert.strictEqual(buf.toHex(), '0000');
+    assert.strictEqual(buf.length(), 2);
+  });
+
+  it('should allow mixing with other DataBuffer write methods', function () {
+    // Write a byte, then a little‑endian 16‑bit int, then another byte
+    buf.putByte(0xAA).putInt16Le(0x1122).putByte(0xFF);
+    // Expected order: AA 22 11 FF => hex "aa2211ff"
+    assert.strictEqual(buf.toHex(), 'aa2211ff');
+    assert.strictEqual(buf.length(), 4);
   });
 });

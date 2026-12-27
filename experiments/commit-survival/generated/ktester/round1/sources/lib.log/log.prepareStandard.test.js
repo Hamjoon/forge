@@ -2,122 +2,68 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('log.prepareStandard', function () {
-  // The library initialises its internal state on first require,
-  // so we don't need any special setup here.
+  // reference to the function under test
+  let prepareStandard;
+
   before(function () {
-    // Ensure the console logger does not interfere with our tests.
-    // The library creates a console logger automatically; we simply
-    // make sure it exists so that later calls (if any) don't throw.
-    if (!node_forge.log.consoleLogger) {
-      // Force creation by accessing a level function once.
-      node_forge.log.error('test', 'init');
-    }
+    // obtain the function after the module has been loaded
+    prepareStandard = node_forge.log.prepareStandard;
   });
 
   beforeEach(function () {
-    // Nothing to initialise per‑test; each test creates its own
-    // message object.
+    // nothing special needed before each test for now
   });
 
   afterEach(function () {
-    // No mutable global state is altered by `prepareStandard`,
-    // so nothing to clean up.
+    // no cleanup required after each test
   });
 
   after(function () {
-    // No global teardown required.
+    // no global teardown needed
   });
 
-  it('should add a standard property with the correct format', function () {
-    const msg = {
+  it('should add a standard property with the correct formatted string', function () {
+    const message = {
       level: 'error',
       category: 'myCategory',
-      message: 'Something went wrong',
-      // other fields are optional for this test
+      message: 'Something went wrong'
     };
 
-    // Call the function under test
-    node_forge.log.prepareStandard(msg);
+    // invoke the function under test
+    prepareStandard(message);
 
-    // Expected format: "LEVEL [category] message"
+    // expected format: LEVEL [category] message
     const expected = 'ERROR [myCategory] Something went wrong';
-    assert.strictEqual(msg.standard, expected);
+    assert.strictEqual(message.standard, expected);
   });
 
-  it('should not overwrite an existing standard property', function () {
-    const original = 'CUSTOM STANDARD';
-    const msg = {
+  it('should leave an existing standard property untouched', function () {
+    const message = {
       level: 'info',
       category: 'cat',
-      message: 'msg',
-      standard: original
+      message: 'Info message',
+      standard: 'PRESET STANDARD'
     };
 
-    node_forge.log.prepareStandard(msg);
+    // invoke the function; it should NOT overwrite the existing property
+    prepareStandard(message);
 
-    // The original value must stay untouched
-    assert.strictEqual(msg.standard, original);
+    assert.strictEqual(message.standard, 'PRESET STANDARD');
   });
 
-  it('should work for all defined log levels', function () {
-    const levels = ['none', 'error', 'warning', 'info', 'debug', 'verbose', 'max'];
-    levels.forEach(level => {
-      const msg = {
-        level,
-        category: 'cat',
-        message: `msg-${level}`
-      };
-      node_forge.log.prepareStandard(msg);
-      const expected = `${level.toUpperCase()} [cat] msg-${level}`;
-      assert.strictEqual(msg.standard, expected);
-    });
-  });
-
-    it('should render empty brackets when category is an empty string', function () {
-        const msg = {
-          level: 'debug',
-          category: '',
-          message: 'debugging',
-        };
-        node_forge.log.prepareStandard(msg);
-        const expected = 'DEBUG [] debugging';
-        assert.strictEqual(msg.standard, expected);
-      });
-
-    it('should handle the lowest defined level ("none") correctly', function () {
-        const msg = {
-          level: 'none',
-          category: 'system',
-          message: 'init',
-        };
-        node_forge.log.prepareStandard(msg);
-        const expected = 'NONE [system] init';
-        assert.strictEqual(msg.standard, expected);
-      });
-
-    it('should throw TypeError for invalid inputs', function () {
-        const invalidCases = [
-          // null message
-          { value: null, description: 'null message' },
-          // primitive number
-          { value: 12345, description: 'numeric primitive' },
-          // missing level property
-          { value: { category: 'test', message: 'Missing level property' }, description: 'missing level' },
-          // unknown level string
-          { value: { level: 'nonexistent', category: 'test', message: 'Unknown level' }, description: 'unknown level' },
-          // empty level string
-          { value: { level: '', category: 'test', message: 'Empty level string' }, description: 'empty level' }
-        ];
+    it('should format or preserve the `standard` property as specified', function () {
+        cases.forEach(({ description, message, expectedStandard }) => {
+          // Clone the message to avoid cross‑test side effects (the function mutates it).
+          const msgCopy = JSON.parse(JSON.stringify(message));
     
-        invalidCases.forEach(testCase => {
-          assert.throws(
-            () => {
-              // The function is expected to throw when accessing properties on
-              // an invalid message object.
-              node_forge.log.prepareStandard(testCase.value);
-            },
-            TypeError,
-            `Expected TypeError for case: ${testCase.description}`
+          // Invoke the focal function.
+          prepareStandard(msgCopy);
+    
+          // Verify that the `standard` property matches the expectation.
+          assert.strictEqual(
+            msgCopy.standard,
+            expectedStandard,
+            `Failed case: ${description}`
           );
         });
       });

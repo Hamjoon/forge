@@ -1,118 +1,68 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
+const crypto = require('crypto');
 
 describe('md.sha512/256.create', function () {
-  let mdFactory;
+  let md; // will hold the message‑digest object for each test
 
+  // Runs once before all tests in this block.
   before(function () {
-    // Obtain the factory function for SHA‑512/256 from node-forge
-    mdFactory = node_forge.md['sha512/256'].create;
-    assert.strictEqual(
-      typeof mdFactory,
-      'function',
-      'Factory should be a function'
-    );
+    // No global initialization required; node-forge lazily initializes.
   });
 
-  it('should return a digest object with the correct properties', function () {
-    const md = mdFactory();
-
-    // basic properties
-    assert.strictEqual(
-      md.algorithm,
-      'sha512/256',
-      'algorithm property should be "sha512/256"'
-    );
-    assert.strictEqual(
-      md.blockLength,
-      128,
-      'blockLength should be 128 bytes'
-    );
-    assert.strictEqual(
-      md.digestLength,
-      32,
-      'digestLength should be 32 bytes for SHA‑512/256'
-    );
-
-    // required methods
-    assert.strictEqual(
-      typeof md.start,
-      'function',
-      'start method missing'
-    );
-    assert.strictEqual(
-      typeof md.update,
-      'function',
-      'update method missing'
-    );
-    assert.strictEqual(
-      typeof md.digest,
-      'function',
-      'digest method missing'
-    );
+  // Runs before each test.
+  beforeEach(function () {
+    // Create a fresh SHA‑512/256 digest object.
+    // The exported accessor is node_forge.md['sha512/256'].create().
+    md = node_forge.md['sha512/256'].create();
   });
 
-  it('should produce identical digests for the same input across instances', function () {
-    const msg = 'forge-test-message';
-
-    const md1 = mdFactory();
-    md1.update(msg);
-    const digest1 = md1.digest().toHex();
-
-    const md2 = mdFactory();
-    md2.update(msg);
-    const digest2 = md2.digest().toHex();
-
-    assert.strictEqual(
-      digest1,
-      digest2,
-      'Digests from two independent instances must match'
-    );
+  // Runs after each test.
+  afterEach(function () {
+    // Explicit cleanup is not needed; just drop the reference.
+    md = null;
   });
 
-  it('should produce different digests for different inputs', function () {
-    const mdA = mdFactory();
-    mdA.update('message A');
-    const digestA = mdA.digest().toHex();
-
-    const mdB = mdFactory();
-    mdB.update('message B');
-    const digestB = mdB.digest().toHex();
-
-    assert.notStrictEqual(
-      digestA,
-      digestB,
-      'Different messages should yield different digests'
-    );
+  // Runs once after all tests in this block.
+  after(function () {
+    // Nothing to clean up globally.
   });
 
-  it('should reset correctly when start() is called', function () {
-    const md = mdFactory();
-    md.update('first');
-    const firstDigest = md.digest().toHex();
-
-    // reset and hash a different message
-    md.start();
-    md.update('second');
-    const secondDigest = md.digest().toHex();
-
-    // ensure the two digests are not the same (reset worked)
-    assert.notStrictEqual(
-      firstDigest,
-      secondDigest,
-      'Digest after start() should differ from previous digest'
-    );
+  it('should expose the correct digest properties', function () {
+    // The object is automatically started by the create() call.
+    assert.strictEqual(md.algorithm, 'sha512/256');
+    assert.strictEqual(md.blockLength, 128);
+    // SHA‑512/256 produces a 256‑bit (32‑byte) digest.
+    assert.strictEqual(md.digestLength, 32);
   });
 
-  it('should correctly digest an empty string (length verification)', function () {
-    const md = mdFactory();
-    const digestHex = md.digest().toHex();
+  it('should compute the same hash as Node\'s crypto module', function () {
+    const message = 'abc';
+    // Update the forge digest (utf8 encoding is required for string input).
+    md.update(message, 'utf8');
+    const forgeDigestHex = md.digest().toHex();
 
-    // Verify length (32 bytes => 64 hex chars)
-    assert.strictEqual(
-      digestHex.length,
-      64,
-      'Digest of empty string must be 64 hex characters (32 bytes)'
-    );
+    // Compute the expected value with the built‑in crypto module.
+    const cryptoDigestHex = crypto
+      .createHash('sha512-256')
+      .update(message, 'utf8')
+      .digest('hex');
+
+    assert.strictEqual(forgeDigestHex, cryptoDigestHex);
+  });
+
+  it('should allow multiple updates before final digest', function () {
+    const part1 = 'ab';
+    const part2 = 'c';
+    md.update(part1, 'utf8');
+    md.update(part2, 'utf8');
+    const forgeDigestHex = md.digest().toHex();
+
+    const cryptoDigestHex = crypto
+      .createHash('sha512-256')
+      .update('abc', 'utf8')
+      .digest('hex');
+
+    assert.strictEqual(forgeDigestHex, cryptoDigestHex);
   });
 });

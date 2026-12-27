@@ -1,11 +1,10 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
-
-const BigInteger = node_forge.jsbn.BigInteger;
+const BigInteger = node_forge.jsbn.BigInteger; // expose BigInteger for checks
 
 describe('rsa.createKeyPairGenerationState', function () {
-  // No global resources are required for these tests, but the hooks are kept
-  // for completeness and future extensions.
+  // No special global setup/teardown is required for these tests,
+  // but the hooks are kept for completeness and future extensions.
   before(function () {
     // runs once before the suite
   });
@@ -24,182 +23,181 @@ describe('rsa.createKeyPairGenerationState', function () {
 
   it('should create a default state when called with no arguments', function () {
     const state = node_forge.rsa.createKeyPairGenerationState();
-
     // defaults
     assert.strictEqual(state.algorithm, 'PRIMEINC');
     assert.strictEqual(state.state, 0);
     assert.strictEqual(state.bits, 2048);
-    assert.ok(state.rng && typeof state.rng.nextBytes === 'function');
+    // default public exponent
     assert.strictEqual(state.eInt, 65537);
-    assert.ok(state.e, 'e (BigInteger) should be defined');
-    // e should equal eInt
-    assert.strictEqual(state.e.intValue(), 65537);
-    // p and q are initially null
-    assert.strictEqual(state.p, null);
-    assert.strictEqual(state.q, null);
-    // bit partitioning
-    assert.strictEqual(state.qBits, state.bits >> 1);
-    assert.strictEqual(state.pBits, state.bits - (state.bits >> 1));
-    // other fields
-    assert.strictEqual(state.pqState, 0);
-    assert.strictEqual(state.num, null);
-    assert.strictEqual(state.keys, null);
+    // e should be a BigInteger equal to 65537
+    assert(state.e instanceof BigInteger);
+    assert.strictEqual(state.e.toString(10), '65537');
+    // rng must have nextBytes method
+    assert.strictEqual(typeof state.rng.nextBytes, 'function');
   });
 
-  it('should honour a string bits argument and custom exponent', function () {
-    const state = node_forge.rsa.createKeyPairGenerationState('1024', 3);
+  it('should honour a numeric bits argument', function () {
+    const bits = 1024;
+    const state = node_forge.rsa.createKeyPairGenerationState(bits);
+    assert.strictEqual(state.bits, bits);
+  });
 
-    // bits parsed from string
-    assert.strictEqual(state.bits, 1024);
-    // custom exponent
-    assert.strictEqual(state.eInt, 3);
-    assert.strictEqual(state.e.intValue(), 3);
-    // qBits/pBits should reflect the new size
-    assert.strictEqual(state.qBits, 512);
-    assert.strictEqual(state.pBits, 512);
+  it('should parse a string bits argument as an integer', function () {
+    const bits = '512';
+    const state = node_forge.rsa.createKeyPairGenerationState(bits);
+    assert.strictEqual(state.bits, 512);
+  });
+
+  it('should honour a custom public exponent', function () {
+    const e = 3;
+    const state = node_forge.rsa.createKeyPairGenerationState(256, e);
+    assert.strictEqual(state.eInt, e);
+    assert.strictEqual(state.e.toString(10), e.toString());
+  });
+
+  it('should accept an options object and use its algorithm', function () {
+    const opts = { algorithm: 'PRIMEINC' };
+    const state = node_forge.rsa.createKeyPairGenerationState(256, 65537, opts);
+    assert.strictEqual(state.algorithm, 'PRIMEINC');
   });
 
   it('should use a custom PRNG when supplied via options', function () {
-    // deterministic PRNG that always returns the same byte pattern
-    const deterministicBytes = Buffer.from('abcdabcdabcdabcdabcdabcdabcdabcd', 'utf8');
-    const customPrng = {
+    // Simple deterministic PRNG for testing – returns a fixed byte pattern.
+    const fakePrng = {
       getBytesSync: function (len) {
-        // repeat the pattern as needed
-        let out = '';
-        while (out.length < len) {
-          out += deterministicBytes.toString('binary').slice(0, len - out.length);
-        }
-        return out;
+        // return a string of 'A' (0x41) repeated len times
+        return 'A'.repeat(len);
       }
     };
-
-    const state = node_forge.rsa.createKeyPairGenerationState(512, undefined, {
-      prng: customPrng,
-      algorithm: 'PRIMEINC'
-    });
-
-    // Verify that the internal rng uses our custom PRNG
-    const byteArray = new Uint8Array(8);
-    state.rng.nextBytes(byteArray);
-    // Convert the filled Uint8Array back to a binary string for comparison
-    const resultStr = String.fromCharCode.apply(null, Array.from(byteArray));
-    // The first 8 bytes should match the first 8 bytes of deterministicBytes
-    const expectedStr = deterministicBytes.toString('binary').slice(0, 8);
-    assert.strictEqual(resultStr, expectedStr);
+    const opts = { prng: fakePrng };
+    const state = node_forge.rsa.createKeyPairGenerationState(256, 65537, opts);
+    // Verify that the rng we receive uses the supplied prng internally.
+    const out = new Uint8Array(4);
+    state.rng.nextBytes(out);
+    // All bytes should be 0x41 (ASCII 'A')
+    for (let i = 0; i < out.length; ++i) {
+      assert.strictEqual(out[i], 0x41);
+    }
   });
 
-  it('should throw an error for an unsupported algorithm option', function () {
+  it('should throw an error for an unsupported algorithm', function () {
+    const opts = { algorithm: 'UNKNOWN_ALGO' };
     assert.throws(() => {
-      node_forge.rsa.createKeyPairGenerationState(512, undefined, {
-        algorithm: 'UNSUPPORTED_ALGO'
-      });
+      node_forge.rsa.createKeyPairGenerationState(256, 65537, opts);
     }, /Invalid key generation algorithm/);
   });
 
-    it('should fallback to defaults when bits/e are falsy (0)', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState(0, 0);
-        // 0 is falsy, so defaults are applied
+    it('defaultParameters: should create a default state when called with no arguments', function () {
+        const state = node_forge.rsa.createKeyPairGenerationState();
+    
+        // defaults
+        assert.strictEqual(state.algorithm, 'PRIMEINC');
+        assert.strictEqual(state.state, 0);
         assert.strictEqual(state.bits, 2048);
         assert.strictEqual(state.eInt, 65537);
-        assert.strictEqual(state.algorithm, 'PRIMEINC');
+        // e should be a BigInteger equal to 65537
+        assert(state.e instanceof BigInteger);
+        assert.strictEqual(state.e.toString(10), '65537');
+        // rng must expose nextBytes
+        assert.strictEqual(typeof state.rng.nextBytes, 'function');
+        // prime placeholders must be null
+        assert.strictEqual(state.p, null);
+        assert.strictEqual(state.q, null);
       });
 
-    it('should fallback to defaults when bits is a non‑numeric string', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState('notANumber');
-        // parseInt returns NaN, which is falsy → default 2048
-        assert.strictEqual(state.bits, 2048);
-        assert.strictEqual(state.eInt, 65537);
-        assert.strictEqual(state.algorithm, 'PRIMEINC');
-      });
-
-    it('should split odd bit lengths correctly into pBits and qBits', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState(1025);
-        assert.strictEqual(state.bits, 1025);
-        assert.strictEqual(state.qBits, 1025 >> 1); // 512
-        assert.strictEqual(state.pBits, 1025 - (1025 >> 1)); // 513
-      });
-
-    it('should split even bit lengths evenly', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState(2048);
-        assert.strictEqual(state.bits, 2048);
-        assert.strictEqual(state.qBits, 1024);
-        assert.strictEqual(state.pBits, 1024);
-      });
-
-    it('should accept negative bits without validation', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState(-1024);
-        assert.strictEqual(state.bits, -1024);
-        // bitwise shift preserves sign
-        assert.strictEqual(state.qBits, -512);
-        assert.strictEqual(state.pBits, -512);
-        assert.strictEqual(state.algorithm, 'PRIMEINC');
-      });
-
-    it('should throw when exponent is supplied as a string (fromInt error)', function () {
-        assert.throws(() => {
-          node_forge.rsa.createKeyPairGenerationState(undefined, '3');
-        }, /fromInt/);
-      });
-
-    it('should throw when exponent is supplied as a BigInteger object (fromInt error)', function () {
-        const bigInt = new BigInteger('3', 10);
-        assert.throws(() => {
-          node_forge.rsa.createKeyPairGenerationState(undefined, bigInt);
-        }, /fromInt/);
-      });
-
-    it('should default algorithm when empty string is provided', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState(undefined, undefined, {
-          algorithm: ''
+    it('stringBitsParsing: should parse numeric string bits and fallback on non‑numeric', function () {
+        const cases = [
+          { bits: '1024', expectedBits: 1024 },
+          { bits: 'abc',   expectedBits: 2048 } // parseInt returns NaN → falsy → default
+        ];
+    
+        cases.forEach(c => {
+          const state = node_forge.rsa.createKeyPairGenerationState(c.bits);
+          assert.strictEqual(state.bits, c.expectedBits);
+          // other defaults must stay unchanged
+          assert.strictEqual(state.eInt, 65537);
+          assert.strictEqual(state.algorithm, 'PRIMEINC');
         });
-        assert.strictEqual(state.algorithm, 'PRIMEINC');
       });
 
-    it('should default algorithm when null is provided', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState(undefined, undefined, {
-          algorithm: null
+    it('customExponent: should honour a custom public exponent and default when undefined', function () {
+        const cases = [
+          { bits: 512, e: 3,   expectedEInt: 3 },
+          { bits: 512, e: null, expectedEInt: 65537 }
+        ];
+    
+        cases.forEach(c => {
+          const state = node_forge.rsa.createKeyPairGenerationState(c.bits, c.e);
+          assert.strictEqual(state.bits, c.bits);
+          assert.strictEqual(state.eInt, c.expectedEInt);
+          assert.strictEqual(state.e.toString(10), c.expectedEInt.toString());
         });
-        assert.strictEqual(state.algorithm, 'PRIMEINC');
       });
 
-    it('should propagate errors from a failing custom PRNG (exception case)', function () {
-        const badPrng = {
-          getBytesSync: function () {
-            throw new Error('prng failure');
-          }
-        };
-        const state = node_forge.rsa.createKeyPairGenerationState(1024, undefined, {
-          prng: badPrng
-        });
-        const arr = new Uint8Array(4);
-        assert.throws(() => {
-          state.rng.nextBytes(arr);
-        }, /prng failure/);
-      });
-
-    it('should propagate TypeError when custom PRNG returns a non‑string', function () {
-        const badPrng = {
+    it('customPrng: should delegate rng.nextBytes to supplied prng.getBytesSync', function () {
+        const fakePrng = {
           getBytesSync: function (len) {
-            return 12345; // not a string
+            // return a string of 0xAA repeated `len` times
+            return String.fromCharCode(...new Array(len).fill(0xAA));
           }
         };
-        const state = node_forge.rsa.createKeyPairGenerationState(1024, undefined, {
-          prng: badPrng
-        });
-        const arr = new Uint8Array(4);
-        assert.throws(() => {
-          state.rng.nextBytes(arr);
-        }, /charCodeAt/);
+        const opts = { prng: fakePrng };
+        const state = node_forge.rsa.createKeyPairGenerationState(256, 65537, opts);
+    
+        const out = new Uint8Array(8);
+        state.rng.nextBytes(out);
+        for (let i = 0; i < out.length; ++i) {
+          assert.strictEqual(out[i], 0xAA);
+        }
       });
 
-    it('should handle floating‑point bits correctly (bitwise shift truncates)', function () {
-        const state = node_forge.rsa.createKeyPairGenerationState(1024.7);
-        // bits remains the floating value
-        assert.strictEqual(state.bits, 1024.7);
-        // qBits uses bitwise shift → integer 512
-        assert.strictEqual(state.qBits, 512);
-        // pBits = bits - qBits → 512.7
-        assert.strictEqual(state.pBits, 1024.7 - 512);
+    it('invalidAlgorithm: should throw an error for an unsupported algorithm', function () {
+        const opts = { algorithm: 'UNKNOWN_ALGO' };
+        assert.throws(() => {
+          node_forge.rsa.createKeyPairGenerationState(256, 65537, opts);
+        }, /Invalid key generation algorithm: UNKNOWN_ALGO/);
+      });
+
+    it('algorithmOptionDefaults: should default algorithm to PRIMEINC when options has no algorithm', function () {
+        const opts = {}; // empty options
+        const state = node_forge.rsa.createKeyPairGenerationState(1024, 65537, opts);
         assert.strictEqual(state.algorithm, 'PRIMEINC');
+      });
+
+    it('bitsZeroOrNegative: should fallback to default for falsy bits and accept negative numbers', function () {
+        const cases = [
+          { bits: 0,    expectedBits: 2048 },
+          { bits: -256, expectedBits: -256 }
+        ];
+    
+        cases.forEach(c => {
+          const state = node_forge.rsa.createKeyPairGenerationState(c.bits);
+          assert.strictEqual(state.bits, c.expectedBits);
+          assert.strictEqual(state.eInt, 65537);
+          assert.strictEqual(state.algorithm, 'PRIMEINC');
+        });
+      });
+
+    it('invalidAlgorithmNonString: should throw for non‑string algorithm identifiers', function () {
+        const cases = [
+          { algorithm: 12345,               messagePart: '12345' },
+          { algorithm: { name: 'PRIMEINC' }, messagePart: '\\[object Object\\]' }
+        ];
+    
+        cases.forEach(c => {
+          const opts = { algorithm: c.algorithm };
+          assert.throws(() => {
+            node_forge.rsa.createKeyPairGenerationState(1024, 65537, opts);
+          }, new RegExp(`Invalid key generation algorithm: ${c.messagePart}`));
+        });
+      });
+
+    it('prngMissingGetBytesSync: should throw TypeError when supplied prng lacks getBytesSync', function () {
+        const opts = { prng: {} }; // missing getBytesSync
+        const state = node_forge.rsa.createKeyPairGenerationState(256, 65537, opts);
+        const out = new Uint8Array(4);
+        assert.throws(() => {
+          state.rng.nextBytes(out);
+        }, /prng\.getBytesSync is not a function/);
       });
 });

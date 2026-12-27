@@ -2,117 +2,136 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.ByteBuffer.prototype.toString', function () {
-  // No global setup needed for this suite
-  before(function () {});
+  let buf;
 
-  beforeEach(function () {});
+  // Runs once before all tests in this suite
+  before(function () {
+    // No global setup required for this module
+  });
 
-  afterEach(function () {});
+  // Runs before each test – create a fresh ByteBuffer instance
+  beforeEach(function () {
+    // ByteBuffer is an alias for ByteStringBuffer
+    buf = new node_forge.util.ByteBuffer();
+  });
 
-  after(function () {});
+  // Runs after each test – clear the buffer (good practice, not strictly needed)
+  afterEach(function () {
+    if (buf && typeof buf.clear === 'function') {
+      buf.clear();
+    }
+    buf = null;
+  });
+
+  // Runs once after all tests in this suite
+  after(function () {
+    // No global teardown required
+  });
 
   it('should return an empty string for an empty buffer', function () {
-    const buf = new node_forge.util.ByteBuffer(); // empty buffer
-    const result = buf.toString();
-    assert.strictEqual(result, '');
-    // ensure the buffer is still empty
-    assert.strictEqual(buf.length(), 0);
+    assert.strictEqual(buf.toString(), '');
   });
 
   it('should correctly decode a simple ASCII string', function () {
-    const original = 'Hello, Forge!';
-    // create a buffer from a UTF‑8 string (raw binary encoding)
-    const buf = node_forge.util.createBuffer(original, 'utf8');
-    const decoded = buf.toString(); // uses the prototype method
-    assert.strictEqual(decoded, original);
-    // the buffer content must remain unchanged
-    assert.strictEqual(buf.length(), original.length);
-    assert.strictEqual(buf.bytes(), node_forge.util.encodeUtf8(original));
+    const text = 'Hello, world!';
+    // putString encodes the string as UTF‑8 bytes before storing them
+    buf.putString(text);
+    assert.strictEqual(buf.toString(), text);
   });
 
-  it('should correctly decode a multibyte UTF‑8 string', function () {
-    const original = '✓ ✈ € 漢字'; // contains check mark, airplane, euro, and CJK chars
-    const buf = node_forge.util.createBuffer(original, 'utf8');
-    const decoded = buf.toString();
-    assert.strictEqual(decoded, original);
-    // verify that the internal binary representation matches the UTF‑8 encoding
-    const expectedBinary = node_forge.util.encodeUtf8(original);
-    assert.strictEqual(buf.bytes(), expectedBinary);
+  it('should correctly decode a Unicode string (UTF‑8 multibyte characters)', function () {
+    const unicode = '✓漢字 🌍';
+    buf.putString(unicode);
+    assert.strictEqual(buf.toString(), unicode);
   });
 
-  it('should not modify the read pointer after toString is called', function () {
-    const text = 'buffer test';
-    const buf = node_forge.util.createBuffer(text, 'utf8');
-    // advance read pointer manually
-    buf.getByte(); // read one byte
-    const beforeRead = buf.read;
+  it('should not modify the read pointer when called', function () {
+    const sample = 'forge';
+    buf.putString(sample);
+    const initialRead = buf.read; // should be 0
     const result = buf.toString();
-    // toString decodes from the current read offset, so the first character is omitted
-    assert.strictEqual(result, 'uffer test');
-    // read pointer should be unchanged
-    assert.strictEqual(buf.read, beforeRead);
+    assert.strictEqual(result, sample);
+    // read pointer must remain unchanged
+    assert.strictEqual(buf.read, initialRead);
   });
 
-  it('ByteStringBuffer.toString – empty buffer (JSON case)', function () {
-    // Calling toString on a newly‑created empty buffer should return an empty string.
-    const buf = new node_forge.util.ByteBuffer();
-    const result = buf.toString();
-    assert.strictEqual(result, '');
+  it('should work after multiple putString calls (concatenated data)', function () {
+    const part1 = 'Hello';
+    const part2 = ' ';
+    const part3 = 'world';
+    const part4 = '!';
+    buf.putString(part1);
+    buf.putString(part2);
+    buf.putString(part3);
+    buf.putString(part4);
+    assert.strictEqual(buf.toString(), part1 + part2 + part3 + part4);
   });
 
-  it('ByteStringBuffer.toString – ASCII characters (JSON case)', function () {
-    // A buffer filled with an ASCII string using putString should decode back to the same string.
-    const expected = 'Hello, world!';
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putString(expected); // putString encodes as UTF‑8 (ASCII fits)
-    const result = buf.toString();
-    assert.strictEqual(result, expected);
+  it('should correctly handle binary data that is not valid UTF‑8 (returns decoded string with replacement characters)', function () {
+    // Manually insert raw binary bytes that are not valid UTF‑8 sequences.
+    // For example, 0xFF is invalid as a single byte in UTF‑8.
+    buf.putByte(0xFF);
+    buf.putByte(0x00);
+    // Node‑forge's decodeUtf8 will replace invalid sequences with  (U+FFFD)
+    const expected = '\uFFFD\u0000';
+    assert.strictEqual(buf.toString(), expected);
   });
 
-  it('ByteStringBuffer.toString – multibyte UTF‑8 characters (JSON case)', function () {
-    // putString encodes each character to UTF‑8 bytes; toString must correctly decode multibyte characters.
-    const expected = 'éñçø';
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putString(expected);
-    const result = buf.toString();
-    assert.strictEqual(result, expected);
-  });
+    it('should decode only the remaining bytes after a single getByte and not advance the read pointer further', function () {
+        buf.putString('ABC');
+        buf.getByte(); // advance read to 1
+        const readBefore = buf.read;
+        const result = buf.toString();
+        assert.strictEqual(result, 'BC');
+        // read pointer must stay unchanged
+        assert.strictEqual(buf.read, readBefore);
+      });
 
-  it('ByteStringBuffer.toString – after partial read (JSON case)', function () {
-    // After reading one byte from a buffer containing "world", toString should return the remaining unread bytes.
-    const buf = node_forge.util.createBuffer('world', 'utf8');
-    // read a single byte ('w')
-    buf.getByte();
-    const result = buf.toString();
-    assert.strictEqual(result, 'orld');
-    // ensure the read pointer was not moved by toString
-    assert.strictEqual(buf.read, 1);
-  });
+    it('should propagate a URIError when the buffer contains an invalid UTF‑8 continuation byte', function () {
+        buf.putByte(0x80); // lone continuation byte
+        assert.throws(
+          () => buf.toString(),
+          err => err instanceof URIError && /malformed/.test(err.message)
+        );
+      });
 
-  it('ByteStringBuffer.toString – invalid UTF‑8 sequence (JSON case)', function () {
-    // A buffer containing a lone 0xFF byte is not valid UTF‑8; decodeUtf8 will throw a URIError, which toString should propagate.
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putByte(0xFF); // invalid UTF‑8 start byte
-    assert.throws(() => {
-      buf.toString();
-    }, URIError);
-  });
+    it('should correctly decode a string containing a multi‑byte UTF‑8 character (Euro sign)', function () {
+        const euroBuf = node_forge.util.createBuffer('Hello €', 'utf8');
+        assert.strictEqual(euroBuf.toString(), 'Hello €');
+      });
 
-  it('ByteStringBuffer.toString – constructed from Uint8Array (JSON case)', function () {
-    // When the constructor receives a Uint8Array, it converts the bytes to a binary string; toString must decode those bytes back to the original ASCII string.
-    const arr = new Uint8Array([72, 105]); // 'Hi'
-    const buf = new node_forge.util.ByteBuffer(arr);
-    const result = buf.toString();
-    assert.strictEqual(result, 'Hi');
-  });
+    it('should decode correctly when constructed from a Uint8Array containing UTF‑8 bytes', function () {
+        // Encode the word "forge" as UTF‑8, then build a Uint8Array from the binary string
+        const utf8 = node_forge.util.encodeUtf8('forge');
+        const arr = new Uint8Array([...utf8].map(ch => ch.charCodeAt(0)));
+        const uintBuf = new node_forge.util.ByteBuffer(arr);
+        assert.strictEqual(uintBuf.toString(), 'forge');
+      });
 
-  it('ByteStringBuffer.toString – copy constructor (JSON case)', function () {
-    // Creating a new ByteStringBuffer from an existing buffer copies the internal data and read pointer; toString should produce the same string as the source buffer.
-    const src = node_forge.util.createBuffer('copy', 'utf8');
-    const copy = new node_forge.util.ByteBuffer(src);
-    const result = copy.toString();
-    assert.strictEqual(result, 'copy');
-    // also verify that the original buffer is unchanged
-    assert.strictEqual(src.toString(), 'copy');
-  });
+    it('should not advance the read pointer when toString is called after reading bytes', function () {
+        buf.putString('ABC');
+        buf.getByte(); // read = 1
+        buf.getByte(); // read = 2
+        const readBefore = buf.read;
+        const result = buf.toString();
+        assert.strictEqual(result, 'C');
+        // read pointer must stay at 2
+        assert.strictEqual(buf.read, readBefore);
+        // subsequent getByte should still return the code for 'C'
+        assert.strictEqual(buf.getByte(), 'C'.charCodeAt(0));
+      });
+
+    it('should return the same string when a buffer is copy‑constructed', function () {
+        const original = node_forge.util.createBuffer('copy‑test', 'utf8');
+        const copy = new node_forge.util.ByteBuffer(original);
+        assert.strictEqual(copy.toString(), 'copy‑test');
+      });
+
+    it('should propagate a URIError when the buffer contains an invalid UTF‑8 start byte', function () {
+        buf.putByte(0xC0); // invalid start byte without continuation
+        assert.throws(
+          () => buf.toString(),
+          err => err instanceof URIError && /malformed/.test(err.message)
+        );
+      });
 });

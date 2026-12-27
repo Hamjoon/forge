@@ -2,369 +2,189 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('pki.certificateExtensionToAsn1', function () {
-  let pki, asn1, oids;
+  let asn1, oids, pki;
 
   // -------------------------------------------------------------------------
-  // Global setup – obtain shortcuts to the needed parts of node‑forge.
+  // Global setup – grab shortcuts from the library once for all tests.
   // -------------------------------------------------------------------------
   before(function () {
-    pki = node_forge.pki;
+    // The forge library attaches helpers under the root object.
     asn1 = node_forge.asn1;
-    oids = pki.oids;
+    oids = node_forge.pki.oids;
+    pki = node_forge.pki;
   });
 
   // -------------------------------------------------------------------------
-  // No per‑test state is required, but the hooks are kept for completeness.
+  // Helper: create a BITSTRING ASN.1 node that represents a keyUsage with the
+  // digitalSignature flag set.  This mirrors the internal representation used
+  // by _fillMissingExtensionFields for the “keyUsage” extension.
   // -------------------------------------------------------------------------
-  beforeEach(function () { /* nothing to initialise per test */ });
-  afterEach(function () { /* nothing to clean up per test */ });
-  after(function () { /* nothing to clean up after suite */ });
-
-  // -------------------------------------------------------------------------
-  // Helper to build the expected DER representation of an extension.
-  // -------------------------------------------------------------------------
-  function expectedDer(ext) {
-    // 1. OID
-    const oidDer = asn1.create(
+  function createKeyUsageBitString() {
+    // Unused bits = 0, then a single byte where the highest bit (0x80) marks
+    // digitalSignature = true.
+    const value = String.fromCharCode(0) + String.fromCharCode(0x80);
+    return asn1.create(
       asn1.Class.UNIVERSAL,
-      asn1.Type.OID,
+      asn1.Type.BITSTRING,
       false,
-      asn1.oidToDer(ext.id).getBytes()
+      value
     );
-
-    // 2. optional critical BOOLEAN
-    const critDer = ext.critical
-      ? asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.BOOLEAN,
-          false,
-          String.fromCharCode(0xFF) // TRUE
-        )
-      : null;
-
-    // 3. extnValue – always an OCTET STRING.
-    // If the supplied value is an ASN.1 object we must DER‑encode it first.
-    const rawValue = typeof ext.value === 'string'
-      ? ext.value
-      : asn1.toDer(ext.value).getBytes();
-
-    const octetDer = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.OCTETSTRING,
-      false,
-      rawValue
-    );
-
-    // 4. Assemble the SEQUENCE for the whole extension.
-    const seqVals = [oidDer];
-    if (critDer) seqVals.push(critDer);
-    seqVals.push(octetDer);
-
-    return asn1.toDer(
-      asn1.create(
-        asn1.Class.UNIVERSAL,
-        asn1.Type.SEQUENCE,
-        true,
-        seqVals
-      )
-    ).getBytes();
   }
 
   // -------------------------------------------------------------------------
-  // Test 1 – critical flag is emitted as a BOOLEAN.
+  // Test 1 – a non‑critical extension with a plain string value.
+  // The function should place that string directly into the OCTETSTRING.
   // -------------------------------------------------------------------------
-  it('should include a BOOLEAN when critical is true', function () {
-    // Build a simple basicConstraints value: SEQUENCE { BOOLEAN TRUE, INTEGER 0 }
-    const bcValue = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.SEQUENCE,
-      true,
-      [
-        // cA = TRUE
-        asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.BOOLEAN,
-          false,
-          String.fromCharCode(0xFF)
-        ),
-        // pathLenConstraint = 0
-        asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.INTEGER,
-          false,
-          asn1.integerToDer(0).getBytes()
-        )
-      ]
-    );
-
+  it('should encode a simple string value correctly (non‑critical)', function () {
+    const raw = 'testbytes';
     const ext = {
-      id: oids.basicConstraints,
-      critical: true,
-      value: bcValue
-    };
-
-    const asn1Ext = pki.certificateExtensionToAsn1(ext);
-    const actualDer = asn1.toDer(asn1Ext).getBytes();
-    const expected = expectedDer(ext);
-
-    assert.strictEqual(actualDer, expected, 'DER encoding with critical flag mismatches');
-  });
-
-  // -------------------------------------------------------------------------
-  // Test 2 – non‑critical extensions omit the BOOLEAN.
-  // -------------------------------------------------------------------------
-  it('should omit the BOOLEAN when critical is false or undefined', function () {
-    const ext = {
-      id: oids.subjectKeyIdentifier,
-      // critical omitted on purpose
-      value: 'deadbeef' // raw octet string bytes
-    };
-
-    const asn1Ext = pki.certificateExtensionToAsn1(ext);
-    const actualDer = asn1.toDer(asn1Ext).getBytes();
-    const expected = expectedDer(ext);
-
-    assert.strictEqual(actualDer, expected, 'DER encoding without critical flag mismatches');
-  });
-
-  // -------------------------------------------------------------------------
-  // Test 3 – when value is an ASN.1 object it must be DER‑encoded inside the OCTET STRING.
-  // -------------------------------------------------------------------------
-  it('should DER‑encode an ASN.1 value before placing it in the OCTET STRING', function () {
-    // Create a dummy ASN.1 value: OCTET STRING containing "hello".
-    const inner = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.OCTETSTRING,
-      false,
-      'hello'
-    );
-
-    const ext = {
-      id: oids.authorityKeyIdentifier,
+      id: oids.subjectKeyIdentifier, // known OID
       critical: false,
-      value: inner // <-- ASN.1 object
+      value: raw
     };
 
     const asn1Ext = pki.certificateExtensionToAsn1(ext);
-    const actualDer = asn1.toDer(asn1Ext).getBytes();
-    const expected = expectedDer(ext);
 
-    assert.strictEqual(actualDer, expected, 'DER encoding of ASN.1 value mismatches');
-  });
-
-  // -------------------------------------------------------------------------
-  // Test 4 – verify that the returned object is a SEQUENCE with three components
-  // (OID, optional BOOLEAN, OCTET STRING) regardless of input shape.
-  // -------------------------------------------------------------------------
-  it('should always return a SEQUENCE with the correct number of children', function () {
-    const ext = {
-      id: oids.nsCertType,
-      // no critical flag
-      value: asn1.create(
-        asn1.Class.UNIVERSAL,
-        asn1.Type.BITSTRING,
-        false,
-        String.fromCharCode(0) + String.fromCharCode(0x80) // client flag only
-      )
-    };
-
-    const asn1Ext = pki.certificateExtensionToAsn1(ext);
     // The outermost node must be a SEQUENCE.
     assert.strictEqual(asn1Ext.type, asn1.Type.SEQUENCE);
-    // It must contain exactly 2 or 3 children (OID + OCTETSTRING [+ BOOLEAN]).
-    const childCount = asn1Ext.value.length;
-    assert.ok(childCount === 2 || childCount === 3, 'Unexpected number of children in SEQUENCE');
+    // When critical is false the BOOLEAN is omitted → only OID + OCTETSTRING.
+    assert.strictEqual(asn1Ext.value.length, 2);
 
-    // First child must be OID.
-    assert.strictEqual(asn1Ext.value[0].type, asn1.Type.OID, 'First child is not OID');
+    // 1️⃣ OID node
+    const oidNode = asn1Ext.value[0];
+    assert.strictEqual(oidNode.type, asn1.Type.OID);
+    assert.strictEqual(asn1.oidToDer(ext.id).getBytes(), oidNode.value);
 
-    // Last child must be OCTETSTRING.
-    assert.strictEqual(
-      asn1Ext.value[asn1Ext.value.length - 1].type,
-      asn1.Type.OCTETSTRING,
-      'Last child is not OCTETSTRING'
-    );
+    // 2️⃣ OCTETSTRING node (the second child)
+    const octetNode = asn1Ext.value[1];
+    assert.strictEqual(octetNode.type, asn1.Type.OCTETSTRING);
+    assert.strictEqual(octetNode.value, raw);
   });
 
   // -------------------------------------------------------------------------
-  // Test 5 – a collection of varied valid extensions.
+  // Test 2 – a critical extension; the BOOLEAN should be present and set to
+  // TRUE (0xFF).  The value is still a plain string.
   // -------------------------------------------------------------------------
-  it('should correctly encode extensions (including critical flag and ASN.1 values)', function () {
-    // 1. Simple string value, no critical flag.
-    const case1 = {
-      description: 'basic extension with string value, no critical',
-      ext: {
-        id: '1.2.3.4',
-        value: 'test'
-      }
+  it('should include a BOOLEAN when critical is true', function () {
+    const raw = 'critical!';
+    const ext = {
+      id: oids.nsCertType,
+      critical: true,
+      value: raw
     };
 
-    // 2. Critical flag true with string value.
-    const case2 = {
-      description: 'critical flag true with string value',
-      ext: {
-        id: oids.keyUsage, // 2.5.29.15
-        critical: true,
-        value: 'abc'
-      }
-    };
+    const asn1Ext = pki.certificateExtensionToAsn1(ext);
 
-    // 3. Value supplied as an ASN.1 object (basicConstraints).
-    const bcValue = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.SEQUENCE,
-      true,
-      [
-        // cA = TRUE
-        asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.BOOLEAN,
-          false,
-          String.fromCharCode(0xFF)
-        ),
-        // pathLenConstraint = 0
-        asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.INTEGER,
-          false,
-          asn1.integerToDer(0).getBytes()
-        )
-      ]
-    );
-    const case3 = {
-      description: 'value is an ASN.1 object (basicConstraints)',
-      ext: {
-        id: oids.basicConstraints, // 2.5.29.19
-        value: bcValue
-      }
-    };
+    // Expect three children: OID, BOOLEAN, OCTETSTRING.
+    assert.strictEqual(asn1Ext.value.length, 3);
 
-    // 4. Empty string value (zero‑length OCTET STRING).
-    const case4 = {
-      description: 'empty string value produces zero‑length OCTET STRING',
-      ext: {
-        id: '1.2.840.113549.1.9.15',
-        value: ''
-      }
-    };
+    const booleanNode = asn1Ext.value[1];
+    assert.strictEqual(booleanNode.type, asn1.Type.BOOLEAN);
+    // TRUE is encoded as 0xFF.
+    assert.strictEqual(booleanNode.value.charCodeAt(0), 0xFF);
 
-    // 5. Complex ASN.1 value (ExtKeyUsage – SEQUENCE of OID 1.3.6.1).
-    const ekuInner = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.SEQUENCE,
-      true,
-      [
-        asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.OID,
-          false,
-          asn1.oidToDer('1.3.6.1').getBytes()
-        )
-      ]
-    );
-    const case5 = {
-      description: 'complex ASN.1 value (ExtKeyUsage)',
-      ext: {
-        id: oids.extKeyUsage, // 2.5.29.37
-        value: ekuInner
-      }
-    };
-
-    // 6. Critical flag true combined with an inner OCTET STRING value.
-    const innerOctet = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.OCTETSTRING,
-      false,
-      node_forge.util.hexToBytes('deadbeef')
-    );
-    const case6 = {
-      description: 'critical true with inner OCTET STRING value',
-      ext: {
-        id: oids.subjectKeyIdentifier, // 2.5.29.14
-        critical: true,
-        value: innerOctet
-      }
-    };
-
-    const cases = [case1, case2, case3, case4, case5, case6];
-
-    cases.forEach(({ description, ext }) => {
-      const asn1Ext = pki.certificateExtensionToAsn1(ext);
-      const actualDer = asn1.toDer(asn1Ext).getBytes();
-      const expected = expectedDer(ext);
-      assert.strictEqual(
-        actualDer,
-        expected,
-        `DER mismatch: ${description}`
-      );
-    });
+    const octetNode = asn1Ext.value[2];
+    assert.strictEqual(octetNode.type, asn1.Type.OCTETSTRING);
+    assert.strictEqual(octetNode.value, raw);
   });
 
   // -------------------------------------------------------------------------
-  // Test 6 – ensure malformed extensions raise errors.
+  // Test 3 – when the extension value is an ASN.1 object (e.g., a BITSTRING
+  // for keyUsage), the function must DER‑encode that object and store the
+  // bytes inside an OCTETSTRING.
   // -------------------------------------------------------------------------
-  it('should propagate errors for malformed extensions', function () {
-    // 1. Missing `id`.
-    const errCase1 = {
-      description: 'missing extension id',
-      ext: {
-        value: 'oops'
-      }
+  it('should DER‑encode ASN.1 value objects correctly', function () {
+    const bitString = createKeyUsageBitString();
+    const ext = {
+      id: oids.keyUsage,
+      critical: true,
+      value: bitString // note: not a string
     };
 
-    // 3. Missing `value`.
-    const errCase3 = {
-      description: 'missing extension value',
-      ext: {
-        id: oids.keyUsage
-        // value omitted
-      }
+    const asn1Ext = pki.certificateExtensionToAsn1(ext);
+
+    // Verify structure: OID, BOOLEAN, OCTETSTRING.
+    assert.strictEqual(asn1Ext.value.length, 3);
+    const octetNode = asn1Ext.value[2];
+    assert.strictEqual(octetNode.type, asn1.Type.OCTETSTRING);
+
+    // The OCTETSTRING's value must equal the DER encoding of the BITSTRING.
+    const expectedDer = asn1.toDer(bitString).getBytes();
+    assert.strictEqual(octetNode.value, expectedDer);
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 4 – round‑trip: encode an extension, then decode the OCTETSTRING
+  // back to ASN.1 and ensure it matches the original object.
+  // -------------------------------------------------------------------------
+  it('round‑trips a BITSTRING extension via DER encoding/decoding', function () {
+    const bitString = createKeyUsageBitString();
+    const ext = {
+      id: oids.keyUsage,
+      critical: false,
+      value: bitString
     };
 
-    // 4. Non‑string, non‑ASN.1 value (number).
-    const errCase4 = {
-      description: 'non‑string, non‑ASN.1 value (number)',
-      ext: {
-        id: oids.keyUsage,
-        value: 12345
-      }
-    };
+    const asn1Ext = pki.certificateExtensionToAsn1(ext);
+    // With critical === false we have only two children: OID and OCTETSTRING.
+    const octetNode = asn1Ext.value[1];
 
-    // 5. Explicit `null` value.
-    const errCase5 = {
-      description: 'null extension value',
-      ext: {
-        id: oids.keyUsage,
-        value: null
-      }
-    };
+    // Decode the OCTETSTRING back to an ASN.1 node.
+    const decoded = asn1.fromDer(octetNode.value);
+    // The decoded node should be identical to the original BITSTRING.
+    assert.strictEqual(decoded.type, asn1.Type.BITSTRING);
+    assert.strictEqual(decoded.value, bitString.value);
+  });
 
-    // 7. Non‑string OID (number).
-    const errCase7 = {
-      description: 'non‑string OID',
-      ext: {
-        id: 12345,
-        value: 'test'
+  // -------------------------------------------------------------------------
+  // Edge‑case testing – ensure the function throws (or not) as expected.
+  // -------------------------------------------------------------------------
+  it('behaves correctly for error and non‑error edge cases', function () {
+    const cases = [
+      {
+        // Missing 'id' property – asn1.oidToDer should throw because the OID is undefined.
+        ext: { critical: true, value: 'ABCD' },
+        shouldThrow: true,
+        description: "Missing 'id' property"
+      },
+      {
+        // Invalid OID format – node‑forge does **not** validate the format strictly,
+        // so no exception is thrown; the OID bytes are still generated.
+        ext: { id: '1.2.3.invalid', critical: false, value: 'ABCD' },
+        shouldThrow: false,
+        description: 'Invalid OID format'
+      },
+      {
+        // Missing 'value' property – ext.value is undefined, so asn1.toDer(undefined) throws.
+        ext: { id: '1.2.840.113549.1.9.15', critical: false },
+        shouldThrow: true,
+        description: "Missing 'value' property"
+      },
+      {
+        // Invalid 'value' type – ext.value is a number, not a string nor an ASN.1 object,
+        // causing asn1.toDer to throw.
+        ext: { id: '1.2.840.113549.1.9.15', critical: false, value: 12345 },
+        shouldThrow: true,
+        description: "Invalid 'value' type"
+      },
+      {
+        // Valid extension with string value and critical flag – should convert without throwing.
+        ext: { id: '1.2.840.113549.1.9.15', critical: true, value: 'ABCD' },
+        shouldThrow: false,
+        description: 'Valid extension (no exception expected)'
       }
-    };
-
-    const errorCases = [
-      errCase1,
-      errCase3,
-      errCase4,
-      errCase5,
-      // errCase6 removed – node‑forge does not throw on an unknown ASN.1 type
-      errCase7
     ];
 
-    errorCases.forEach(({ description, ext }) => {
-      assert.throws(
-        () => {
+    cases.forEach(({ ext, shouldThrow, description }) => {
+      if (shouldThrow) {
+        assert.throws(() => {
           pki.certificateExtensionToAsn1(ext);
-        },
-        Error,
-        `Expected an error for case: ${description}`
-      );
+        }, Error, `Expected error for case: ${description}`);
+      } else {
+        assert.doesNotThrow(() => {
+          pki.certificateExtensionToAsn1(ext);
+        }, `Did not expect error for case: ${description}`);
+      }
     });
   });
 });

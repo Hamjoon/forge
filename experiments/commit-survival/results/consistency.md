@@ -63,8 +63,8 @@ Coverage: identical executable line sets across all 4 groups at 69 indices. Requ
 
 | Check | Dev | Ouédraogo | KTester | TestPilot |
 |---|---:|---:|---:|---:|
-| Fixed denominator | 815 | 3339 | 3791 | 2243 |
-| Passing at the last index | 810 | 1278 | 3310 | 848 |
+| Fixed denominator | 815 | 3339 | 3993 | 2243 |
+| Passing at the last index | 810 | 1278 | 3425 | 848 |
 | Survival records | 110 | 110 | 110 | 110 |
 | Coverage records | 69 | 69 | 69 | 69 |
 | Matching executable universes | 69 | 69 | 69 | 69 |

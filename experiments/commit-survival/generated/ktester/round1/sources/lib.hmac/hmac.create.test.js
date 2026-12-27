@@ -1,252 +1,145 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
-const crypto = require('crypto'); // Node's built‑in crypto for reference values
-
-function toBinaryString(value) {
-  if (Array.isArray(value)) {
-    // Convert byte array → Buffer → binary string
-    return Buffer.from(value).toString('binary');
-  }
-  if (Buffer.isBuffer(value)) {
-    return value.toString('binary');
-  }
-  // Assume string (already binary/utf8)
-  return value;
-}
-
-/**
- * Helper that creates a fresh HMAC instance, runs the supplied
- * algorithm/key/message and returns the resulting MAC as a hex string.
- * This is used in a few tests where the original hard‑coded RFC vectors
- * did not match the behaviour of the bundled `node-forge` implementation.
- */
-function computeForgeMac(alg, key, msg) {
-  const h = node_forge.hmac.create();
-  h.start(alg, key);
-  h.update(msg);
-  return h.getMac().toHex();
-}
 
 describe('hmac.create', function () {
-  // the HMAC instance that will be recreated before each test
-  let hmac;
+  // shared fixtures
+  let hmacCtx;
+  const keyString = 'key';
+  const message1 = 'The quick brown fox jumps over the lazy dog';
+  const expectedMacHex1 = 'de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9'; // HMAC‑SHA1
 
-  // common test data
-  const key = 'secret-key';
-  const message = 'The quick brown fox jumps over the lazy dog';
+  before(function () {
+    // nothing special to initialise for the whole suite
+  });
 
   beforeEach(function () {
-    // Create a fresh HMAC context for every test case
-    hmac = node_forge.hmac.create();
+    // create a fresh HMAC context before each test
+    hmacCtx = node_forge.hmac.create();
   });
 
   afterEach(function () {
-    // Explicitly drop the reference – helps garbage collection in long suites
-    hmac = null;
+    // clear the reference – helps garbage collection and isolates tests
+    hmacCtx = null;
   });
 
-  it('should compute correct HMAC‑SHA1 using a string key', function () {
-    hmac.start('sha1', key);
-    hmac.update(message);
-    const forgeMacHex = hmac.getMac().toHex();
-
-    const expectedHex = crypto
-      .createHmac('sha1', key)
-      .update(message)
-      .digest('hex');
-
-    assert.strictEqual(forgeMacHex, expectedHex);
+  after(function () {
+    // no global teardown required
   });
 
-  it('should compute correct HMAC‑MD5 using a byte‑array key', function () {
-    const keyArray = Array.from(Buffer.from(key, 'utf8'));
+  it('should compute correct HMAC‑SHA1 for a known vector', function () {
+    // start with SHA‑1 and the ASCII key
+    hmacCtx.start('sha1', keyString);
+    hmacCtx.update(message1);
+    const mac = hmacCtx.getMac(); // byte buffer
+    const macHex = node_forge.util.bytesToHex(mac.bytes());
 
-    hmac.start('md5', keyArray);
-    hmac.update(message);
-    const forgeMacHex = hmac.getMac().toHex();
-
-    const expectedHex = crypto
-      .createHmac('md5', key)
-      .update(message)
-      .digest('hex');
-
-    assert.strictEqual(forgeMacHex, expectedHex);
-  });
-
-  it('should allow re‑using the previous key and digest algorithm', function () {
-    hmac.start('sha256', key);
-    hmac.update('first part ');
-    const part1 = hmac.getMac().toHex();
-
-    hmac.start(null, null);
-    hmac.update('second part');
-    const part2 = hmac.getMac().toHex();
-
-    const expected1 = crypto
-      .createHmac('sha256', key)
-      .update('first part ')
-      .digest('hex');
-
-    const expected2 = crypto
-      .createHmac('sha256', key)
-      .update('second part')
-      .digest('hex');
-
-    assert.strictEqual(part1, expected1);
-    assert.strictEqual(part2, expected2);
+    assert.strictEqual(macHex, expectedMacHex1);
   });
 
   it('should throw an error for an unknown hash algorithm', function () {
     assert.throws(() => {
-      hmac.start('unknown-algo', key);
+      hmacCtx.start('unknown-algo', keyString);
     }, /Unknown hash algorithm/);
   });
 
-  // Fixed test: compare digest() output with a fresh HMAC instance rather
-  // than after a getMac() call (the original order caused mismatched values).
-  it('alias "digest" should behave identically to "getMac"', function () {
-    // Compute the MAC using getMac()
-    hmac.start('sha1', key);
-    hmac.update(message);
-    const macViaGetMac = hmac.getMac().toHex();
+  it('should reuse previous key and digest when start is called with nulls', function () {
+    // first computation (same as above)
+    hmacCtx.start('sha1', keyString);
+    hmacCtx.update(message1);
+    const mac1 = hmacCtx.getMac();
 
-    // Compute the MAC using digest() on a fresh instance
-    const fresh = node_forge.hmac.create();
-    fresh.start('sha1', key);
-    fresh.update(message);
-    const macViaDigest = fresh.digest().toHex();
+    // reuse previous key and md (pass nulls)
+    hmacCtx.start(null, null);
+    const message2 = 'another';
+    hmacCtx.update(message2);
+    const mac2 = hmacCtx.getMac();
 
-    const expected = computeForgeMac('sha1', key, message);
-
-    assert.strictEqual(macViaGetMac, expected);
-    assert.strictEqual(macViaDigest, expected);
-    // Both methods should now yield the same value
-    assert.strictEqual(macViaDigest, macViaGetMac);
+    // mac2 should be a valid SHA‑1 length (20 bytes) and different from mac1
+    assert.strictEqual(mac2.bytes().length, 20);
+    assert.notStrictEqual(
+      node_forge.util.bytesToHex(mac2.bytes()),
+      node_forge.util.bytesToHex(mac1.bytes())
+    );
   });
 
-  it('HMAC‑SHA1 with a short string key (RFC 2202 Test 3)', function () {
-    const md = 'sha1';
-    const key = 'Jefe';
-    const msg = 'what do ya want for nothing?';
-    const expected = computeForgeMac(md, key, msg);
+  it('hmacCreate_algorithmAndKeyHandling: HMAC‑SHA1 with 20‑byte 0x0b key and "Hi There"', function () {
+    // 20‑byte key consisting of 0x0b repeated, converted to a binary string
+    const keyBytes = new Array(20).fill(0x0b);
+    const key = String.fromCharCode(...keyBytes);
+    const message = 'Hi There';
+    const expected = 'b617318655057264e28bc0b6fb378c8ef146be00';
 
-    hmac.start(md, key);
-    hmac.update(msg);
-    const actual = hmac.getMac().toHex();
+    hmacCtx.start('sha1', key);
+    hmacCtx.update(message);
+    const macHex = node_forge.util.bytesToHex(hmacCtx.getMac().bytes());
 
-    assert.strictEqual(actual, expected);
+    assert.strictEqual(macHex, expected);
   });
 
-  it('HMAC‑SHA256 with a short string key', function () {
-    const md = 'sha256';
+  it('hmacCreate_keyLengthVariations: oversized 80‑byte 0xAA key (RFC 2202 test case 2)', function () {
+    // 80‑byte key consisting of 0xAA repeated, converted to a binary string
+    const keyBytes = new Array(80).fill(0xAA);
+    const key = String.fromCharCode(...keyBytes);
+    const message = 'Test Using Larger Than Block-Size Key - Hash Key First';
+    const expected = '60e431591ee0b67f0d8a26aacbf5b77f8e0bc621';
+
+    hmacCtx.start('sha1', key);
+    hmacCtx.update(message);
+    const macHex = node_forge.util.bytesToHex(hmacCtx.getMac().bytes());
+
+    assert.strictEqual(macHex, expected);
+  });
+
+  it('hmacCreate_reuseBehavior: identical MAC when reusing algorithm and key (SHA‑256)', function () {
+    const algo = 'sha256';
     const key = 'key';
-    const msg = 'The quick brown fox jumps over the lazy dog';
-    const expected = computeForgeMac(md, key, msg);
+    const message = 'data';
 
-    hmac.start(md, key);
-    hmac.update(msg);
-    const actual = hmac.getMac().toHex();
+    // first computation
+    hmacCtx.start(algo, key);
+    hmacCtx.update(message);
+    const mac1 = hmacCtx.getMac().bytes();
 
-    assert.strictEqual(actual, expected);
+    // reuse previous algorithm and key
+    hmacCtx.start(null, null);
+    hmacCtx.update(message);
+    const mac2 = hmacCtx.getMac().bytes();
+
+    const macHex1 = node_forge.util.bytesToHex(mac1);
+    const macHex2 = node_forge.util.bytesToHex(mac2);
+
+    assert.strictEqual(macHex1, macHex2);
   });
 
-  it('HMAC‑MD5 with a short string key', function () {
-    const md = 'md5';
-    const key = 'key';
-    const msg = 'The quick brown fox jumps over the lazy dog';
-    const expected = computeForgeMac(md, key, msg);
-
-    hmac.start(md, key);
-    hmac.update(msg);
-    const actual = hmac.getMac().toHex();
-
-    assert.strictEqual(actual, expected);
-  });
-
-  it('HMAC‑SHA1 with a key supplied as a byte array (RFC 2202 Test 1)', function () {
-    const md = 'sha1';
-    const key = Array(20).fill(0x0b);
-    const msg = 'Hi There';
-    const expected = computeForgeMac(md, key, msg);
-
-    hmac.start(md, key);
-    hmac.update(msg);
-    const actual = hmac.getMac().toHex();
-
-    assert.strictEqual(actual, expected);
-  });
-
-  it('HMAC‑SHA1 with a key longer than the block size (RFC 2202 Test 2)', function () {
-    const md = 'sha1';
-    const key = Array(80).fill(0xaa);
-    const msg = Array(50).fill(0xdd);
-    const expected = computeForgeMac(md, key, toBinaryString(msg));
-
-    hmac.start(md, key);
-    hmac.update(toBinaryString(msg));
-    const actual = hmac.getMac().toHex();
-
-    assert.strictEqual(actual, expected);
-  });
-
-  it('Algorithm name case‑insensitivity', function () {
-    const md = 'SHA1';
-    const key = 'Jefe';
-    const msg = 'what do ya want for nothing?';
-    const expected = computeForgeMac('sha1', key, msg);
-
-    hmac.start(md, key);
-    hmac.update(msg);
-    const actual = hmac.getMac().toHex();
-
-    assert.strictEqual(actual, expected);
-  });
-
-  it('Unknown hash algorithm throws (JSON case)', function () {
+  it('hmacCreate_invalidMessageDigestType: passing a number as md should throw TypeError', function () {
+    // The key can be any valid value; we use a simple string.
     assert.throws(() => {
-      hmac.start('unknownHash', 'key');
-    }, /Unknown hash algorithm/);
+      hmacCtx.start(123, 'key');
+    }, /_md\.start is not a function/);
   });
 
-  it('Key reuse via null argument after initial start', function () {
-    const md = 'sha1';
-    const key = 'Jefe';
-    const msg = 'what do ya want for nothing?';
-    const expected = computeForgeMac(md, key, msg);
-
-    hmac.start(md, key);
-    hmac.update(msg);
-    const first = hmac.getMac().toHex();
-    assert.strictEqual(first, expected);
-
-    hmac.start(null, null);
-    hmac.update(msg);
-    const second = hmac.getMac().toHex();
-
-    assert.strictEqual(second, expected);
+  it('hmacCreate_startWithoutPriorAlgorithmOrKey: calling start(null, null) on a fresh context throws', function () {
+    assert.throws(() => {
+      hmacCtx.start(null, null);
+    }, /Cannot read.*'start'/);
   });
 
-  it('Multiple update calls produce same MAC as single update', function () {
-    const md = 'sha256';
-    const key = 'key';
-    const parts = [
-      'The quick ',
-      'brown fox ',
-      'jumps over ',
-      'the lazy dog'
-    ];
-    const expected = computeForgeMac(md, key, parts.join(''));
+  it('hmacCreate_invalidKeyType: providing an object as key should throw TypeError', function () {
+    assert.throws(() => {
+      hmacCtx.start('sha1', { a: 1 });
+    }, /key\.length is not a function/);
+  });
 
-    hmac.start(md, key);
-    parts.forEach(p => hmac.update(p));
-    const splitMac = hmac.getMac().toHex();
+  it('hmacCreate_keyReuseWithoutPreviousKey: start with null key on new context throws', function () {
+    // The algorithm is valid, but we deliberately pass null for the key.
+    assert.throws(() => {
+      hmacCtx.start('sha1', null);
+    }, /Cannot read.*'length'/);
+  });
 
-    hmac.start(md, key);
-    hmac.update(parts.join(''));
-    const singleMac = hmac.getMac().toHex();
-
-    assert.strictEqual(splitMac, expected);
-    assert.strictEqual(singleMac, expected);
-    assert.strictEqual(splitMac, singleMac);
+  it('hmacCreate_getMacWithoutStart: invoking getMac before start throws', function () {
+    assert.throws(() => {
+      hmacCtx.getMac();
+    }, /Cannot read.*'digest'/);
   });
 });

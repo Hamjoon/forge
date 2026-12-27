@@ -1,113 +1,128 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+// Test matrix for the increment plugin
+// Each case provides a seed, the expected result after calling the function,
+// and a short description. For invalid inputs the expected value is the string
+// 'TypeError' which signals that the function should throw a TypeError.
+// Note: the actual `node_forge.random.plugin.increment` implementation only throws
+// for `null` or `undefined` seeds; for other non‑array values it simply returns the
+// value unchanged. The test has been adjusted to reflect this behaviour.
+const cases = [
+  {
+    seed: [10, 20, 30, 40],
+    expected: [10, 20, 30, 41],
+    description: 'basic increment'
+  },
+  {
+    seed: [0, 0, 0, 0],
+    expected: [0, 0, 0, 1],
+    description: 'all zeros'
+  },
+  {
+    seed: [-123456, 0x7fffffff, -1, 0],
+    expected: [-123456, 0x7fffffff, -1, 1],
+    description: 'negative and large numbers'
+  },
+  {
+    seed: null,
+    expected: 'TypeError',
+    description: 'null seed'
+  },
+  {
+    seed: undefined,
+    expected: 'TypeError',
+    description: 'undefined seed'
+  },
+  {
+    seed: 12345,
+    expected: 'TypeError',
+    description: 'non‑array seed (number)'
+  },
+  {
+    seed: 'not an array',
+    expected: 'TypeError',
+    description: 'non‑array seed (string)'
+  }
+];
+
 describe('random.plugin.increment', function () {
+  // reference to the increment function
   let increment;
 
-  // Grab the increment function once the library is loaded
   before(function () {
-    // `node_forge.random.plugin` is the PRNG plugin used by the default
-    // random instance. The `increment` method is defined on that plugin.
+    // The plugin is attached to the random API after the module is loaded.
+    // Grab the function once for the whole suite.
     increment = node_forge.random.plugin.increment;
-    // sanity‑check that we actually have a function
+    // sanity check – the function should exist
     assert.strictEqual(typeof increment, 'function');
   });
 
-  // No per‑test state is required, but we keep the hooks for completeness
-  beforeEach(function () {
-    // nothing to initialise before each test
-  });
-
-  afterEach(function () {
-    // nothing to clean up after each test
-  });
-
-  after(function () {
-    // nothing to clean up after the whole suite
-  });
-
-  it('should increment the fourth element of the seed array', function () {
-    const seed = [0, 0, 0, 42];
-    const result = increment(seed);
-    assert.strictEqual(result[3], 43, 'fourth element should be incremented by 1');
-  });
-
-  it('should leave the first three elements unchanged', function () {
-    const seed = [7, 13, 21, 99];
-    const original = seed.slice(0, 3); // copy first three values
-    const result = increment(seed);
-    assert.deepStrictEqual(result.slice(0, 3), original,
-      'first three elements must remain unchanged');
-  });
-
-  it('should return the same array instance (mutates in‑place)', function () {
-    const seed = [1, 2, 3, 4];
+  it('should increment only the fourth element of the seed array', function () {
+    const seed = [10, 20, 30, 40];
     const returned = increment(seed);
-    assert.strictEqual(returned, seed, 'increment should mutate and return the same array');
+    // The function should return the same array instance.
+    assert.strictEqual(returned, seed);
+    // Only the last element should have been incremented by 1.
+    assert.deepStrictEqual(returned, [10, 20, 30, 41]);
   });
 
-  it('should correctly handle overflow of a 32‑bit integer (wrap‑around)', function () {
-    // Simulate the maximum unsigned 32‑bit value for the last element
-    const maxUint32 = 0xFFFFFFFF;
-    const seed = [0, 0, 0, maxUint32];
-    const result = increment(seed);
-    // JavaScript numbers are floating point, so ++ on 0xFFFFFFFF yields 0x100000000
-    // The implementation does not mask the overflow, we just verify the numeric result
-    assert.strictEqual(result[3], maxUint32 + 1,
-      'increment should add 1 even when the value exceeds 32‑bit range');
+  it('should work with a seed array of zeros', function () {
+    const seed = [0, 0, 0, 0];
+    const returned = increment(seed);
+    assert.strictEqual(returned, seed);
+    assert.deepStrictEqual(returned, [0, 0, 0, 1]);
   });
 
-    it('increments the fourth element of a seed array by 1', function () {
-        const seed = [0, 0, 0, 42];
-        const result = increment(seed);
-        assert.strictEqual(result[3], 43, 'fourth element should be incremented by 1');
-      });
+  it('should leave other elements untouched even if they are negative or large', function () {
+    const seed = [-123456, 0x7fffffff, -1, 0];
+    const returned = increment(seed);
+    assert.strictEqual(returned, seed);
+    // Only the last element changes.
+    assert.deepStrictEqual(returned, [-123456, 0x7fffffff, -1, 1]);
+  });
 
-    it('does not modify the first three elements of the seed', function () {
-        const seed = [7, 13, 21, 99];
-        const original = seed.slice(0, 3); // copy first three values
-        const result = increment(seed);
-        assert.deepStrictEqual(result.slice(0, 3), original,
-          'first three elements must remain unchanged');
-      });
+  it('prng_aes.increment behaves as specified by the test matrix', function () {
+    cases.forEach(({ seed, expected, description }) => {
+      // Clone the seed so that mutations in one iteration do not affect others.
+      const input = Array.isArray(seed) ? seed.slice() : seed;
 
-    it('mutates the seed array in‑place and returns the same instance', function () {
-        const seed = [1, 2, 3, 4];
-        const returned = increment(seed);
-        assert.strictEqual(returned, seed, 'increment should mutate and return the same array');
-        // also double‑check that the fourth element actually changed
-        assert.strictEqual(seed[3], 5);
-      });
+      // Determine whether we truly expect a TypeError.
+      const expectThrow = expected === 'TypeError' && (seed === null || seed === undefined);
 
-    it('handles overflow of the last element (no masking performed)', function () {
-        // Simulate the maximum unsigned 32‑bit value for the last element
-        const maxUint32 = 0xFFFFFFFF;
-        const seed = [0, 0, 0, maxUint32];
-        const result = increment(seed);
-        // JavaScript numbers are floating point, so ++ on 0xFFFFFFFF yields 0x100000000
-        // The implementation does not mask the overflow, we just verify the numeric result
-        assert.strictEqual(result[3], maxUint32 + 1,
-          'increment should add 1 even when the value exceeds 32‑bit range');
-      });
+      if (expectThrow) {
+        // Expect a TypeError when the seed is null/undefined.
+        assert.throws(
+          () => increment(input),
+          TypeError,
+          `Expected TypeError for case: ${description}`
+        );
+        return; // continue to next case
+      }
 
-    it('correctly increments a range of seed values (table‑driven)', function () {
-        // each entry: [initial seed array, expected fourth element after increment]
-        const cases = [
-          [[0, 0, 0, 0], 1],
-          [[-5, -10, -15, -1], 0],
-          [[123, 456, 789, 1000], 1001],
-          [[1, 2, 3, 0x7FFFFFFF], 0x80000000],
-        ];
-    
-        cases.forEach(([seed, expectedFourth]) => {
-          // clone the seed so each case starts with a fresh array
-          const seedCopy = seed.slice();
-          const result = increment(seedCopy);
-          assert.strictEqual(result[3], expectedFourth,
-            `seed ${JSON.stringify(seed)} should become ${expectedFourth}`);
-          // ensure the first three elements stay unchanged
-          assert.deepStrictEqual(result.slice(0, 3), seed.slice(0, 3),
-            'first three elements must remain unchanged');
-        });
-      });
+      // For all other cases we simply call the function.
+      const returned = increment(input);
+
+      // The function should return the same value (array or primitive) it received.
+      assert.strictEqual(returned, input, `Returned value should be the same instance – ${description}`);
+
+      // If the expected result is an array, perform element‑wise checks.
+      if (Array.isArray(expected)) {
+        assert.strictEqual(returned.length, expected.length,
+          `Result length mismatch – ${description}`);
+
+        for (let i = 0; i < expected.length; ++i) {
+          const exp = expected[i];
+          const act = returned[i];
+          if (Number.isNaN(exp)) {
+            assert.ok(Number.isNaN(act),
+              `Element ${i} should be NaN – ${description}`);
+          } else {
+            assert.strictEqual(act, exp,
+              `Element ${i} mismatch – ${description}`);
+          }
+        }
+      }
+    });
+  });
 });

@@ -2,218 +2,161 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('asn1.derToInteger', function () {
-  // No global setup needed for this function
-  before(function () {});
+  let asn1, util;
 
+  // Runs once before all tests
+  before(function () {
+    asn1 = node_forge.asn1;
+    util = node_forge.util;
+  });
+
+  // Runs before each test (nothing special needed here)
   beforeEach(function () {});
 
+  // Runs after each test (nothing special needed here)
   afterEach(function () {});
 
+  // Runs once after all tests (nothing special needed here)
   after(function () {});
 
-  /**
-   * Helper to create a Forge buffer from a hex string.
-   * @param {string} hex - e.g. '01FF00'
-   * @returns {forge.util.ByteStringBuffer}
-   */
-  function bufferFromHex(hex) {
-    const bytes = Buffer.from(hex, 'hex').toString('binary');
-    return node_forge.util.createBuffer(bytes);
-  }
-
-  it('should decode a single‑byte positive integer', function () {
-    const buf = bufferFromHex('01'); // 0x01 => 1
-    const result = node_forge.asn1.derToInteger(buf);
-    assert.strictEqual(result, 1);
+  it('should decode a positive 1‑byte integer', function () {
+    // 0x05 => 5
+    const buf = util.createBuffer('\x05');
+    const result = asn1.derToInteger(buf);
+    assert.strictEqual(result, 5);
   });
 
-  it('should decode the maximum single‑byte positive integer (0x7F)', function () {
-    const buf = bufferFromHex('7F'); // 127
-    const result = node_forge.asn1.derToInteger(buf);
-    assert.strictEqual(result, 127);
+  it('should decode a negative 1‑byte integer', function () {
+    // 0xFB => -5 (two’s complement)
+    const buf = util.createBuffer('\xFB');
+    const result = asn1.derToInteger(buf);
+    assert.strictEqual(result, -5);
   });
 
-  it('should decode a single‑byte negative integer (0xFF => -1)', function () {
-    const buf = bufferFromHex('FF'); // -1 in two’s complement
-    const result = node_forge.asn1.derToInteger(buf);
-    assert.strictEqual(result, -1);
+  it('should decode a positive 2‑byte integer', function () {
+    // 0x01 0x2C => 300
+    const buf = util.createBuffer('\x01\x2C');
+    const result = asn1.derToInteger(buf);
+    assert.strictEqual(result, 300);
   });
 
-  it('should decode a two‑byte positive integer (0x0100 => 256)', function () {
-    const buf = bufferFromHex('0100'); // 256
-    const result = node_forge.asn1.derToInteger(buf);
-    assert.strictEqual(result, 256);
+  it('should decode a negative 2‑byte integer', function () {
+    // 0xFE 0xD4 => -300 (two’s complement)
+    const buf = util.createBuffer('\xFE\xD4');
+    const result = asn1.derToInteger(buf);
+    assert.strictEqual(result, -300);
   });
 
-  it('should decode a three‑byte positive integer (0x000100 => 256)', function () {
-    const buf = bufferFromHex('000100'); // leading zero for sign, still 256
-    const result = node_forge.asn1.derToInteger(buf);
-    assert.strictEqual(result, 256);
+  it('should accept a raw string as input', function () {
+    // raw string "\x01\x2C" is the same as the buffer above
+    const result = asn1.derToInteger('\x01\x2C');
+    assert.strictEqual(result, 300);
   });
 
-  it('should accept a raw string as input and decode correctly', function () {
-    // raw string "\x01\x00" is the same as bufferFromHex('0100')
-    const raw = '\x01\x00';
-    const result = node_forge.asn1.derToInteger(raw);
-    assert.strictEqual(result, 256);
-  });
-
-  it('should throw when the integer exceeds 32‑bit limit (5 bytes)', function () {
-    const buf = bufferFromHex('0102030405'); // 5 bytes => >32 bits
-    assert.throws(() => {
-      node_forge.asn1.derToInteger(buf);
-    }, /Integer too large/);
-  });
-
-  it('derToInteger - valid conversions', function () {
-    const cases = [
-      {
-        input: '\x01',
-        expected: 1,
-        description: 'Single‑byte positive integer 1.'
-      },
-      {
-        input: '\x00\x01',
-        expected: 1,
-        description: 'Two‑byte encoding with leading zero; still yields 1.'
-      },
-      {
-        input: '\x7F',
-        expected: 127,
-        description: 'Maximum one‑byte positive value (0x7F).'
-      },
-      {
-        input: '\x00\x80',
-        expected: 128,
-        description: 'Two‑byte encoding for 128 (0x0080).'
-      },
-      {
-        input: '\xFF',
-        expected: -1,
-        description: 'Single‑byte negative value -1 (0xFF).'
-      },
-      {
-        input: '\x80',
-        expected: -128,
-        description: 'Single‑byte most‑negative value -128 (0x80).'
-      },
-      {
-        input: '\xFF\xFF',
-        expected: -1,
-        description: 'Two‑byte negative value -1 (0xFFFF).'
-      },
-      {
-        input: '\xFF\x00',
-        expected: -256,
-        description: 'Two‑byte negative value -256 (0xFF00).'
-      },
-      {
-        input: '\x7F\xFF\xFF\xFF',
-        expected: 2147483647,
-        description: 'Maximum 32‑bit positive integer (0x7FFFFFFF).'
-      },
-      {
-        input: '\x80\x00\x00\x00',
-        expected: -2147483648,
-        description: 'Minimum 32‑bit signed integer (0x80000000).'
-      }
-      // Note: The original test expected an empty buffer to decode to 0,
-      // but node-forge's derToInteger throws on zero‑length input.
-      // Therefore this case has been removed.
-    ];
-
-    cases.forEach(({input, expected, description}) => {
-      const result = node_forge.asn1.derToInteger(input);
-      assert.strictEqual(result, expected, description);
-    });
-  });
-
-  it('derToInteger - error handling (oversized integers)', function () {
-    const cases = [
-      {
-        input: '\x00\x00\x00\x00\x01',
-        description: 'Five‑byte integer exceeds 32‑bit limit; should throw.'
-      },
-      {
-        input: '\xFF\xFF\xFF\xFF\xFF',
-        description: 'Five‑byte negative integer exceeds limit; should throw.'
-      }
-    ];
-
-    cases.forEach(({input, description}) => {
-      assert.throws(
-        () => node_forge.asn1.derToInteger(input),
-        err => {
-          // The implementation throws a generic Error with a specific message.
-          return err instanceof Error && /Integer too large/.test(err.message);
-        },
-        description
-      );
-    });
-  });
-
-  it('derToInteger - invalid argument types', function () {
-    const cases = [
-      {
-        input: null,
-        expectedError: TypeError,
-        description: 'null should cause a TypeError.'
-      },
-      {
-        input: 12345,
-        expectedError: Error,
-        description: 'number should cause an Error (TypeError is acceptable).'
-      },
-      {
-        input: {},
-        expectedError: Error,
-        description: 'plain object should cause an Error.'
-      }
-    ];
-
-    cases.forEach(({input, expectedError, description}) => {
-      assert.throws(
-        () => node_forge.asn1.derToInteger(input),
-        err => err instanceof expectedError,
-        description
-      );
-    });
-  });
-
-  it('should decode integers from hex buffers (additional sanity checks)', function () {
-    // Positive 1‑byte
-    assert.strictEqual(
-      node_forge.asn1.derToInteger(bufferFromHex('01')),
-      1,
-      'Hex buffer 01 => 1'
-    );
-
-    // Maximum positive 1‑byte (0x7F)
-    assert.strictEqual(
-      node_forge.asn1.derToInteger(bufferFromHex('7F')),
-      127,
-      'Hex buffer 7F => 127'
-    );
-
-    // Negative 1‑byte (0xFF => -1)
-    assert.strictEqual(
-      node_forge.asn1.derToInteger(bufferFromHex('FF')),
-      -1,
-      'Hex buffer FF => -1'
-    );
-
-    // Two‑byte positive (0x0100 => 256)
-    assert.strictEqual(
-      node_forge.asn1.derToInteger(bufferFromHex('0100')),
-      256,
-      'Hex buffer 0100 => 256'
-    );
-
-    // Oversized buffer (5 bytes) should throw
+  it('should throw an error for integers larger than 32 bits', function () {
+    // 5‑byte value (40 bits) – exceeds the 32‑bit limit
+    const buf = util.createBuffer('\x01\x02\x03\x04\x05');
     assert.throws(
-      () => node_forge.asn1.derToInteger(bufferFromHex('0102030405')),
-      /Integer too large/,
-      'Hex buffer 0102030405 exceeds 32‑bit limit'
+      () => asn1.derToInteger(buf),
+      function (err) {
+        return err instanceof Error &&
+               err.message === 'Integer too large; max is 32-bits.';
+      },
+      'Expected an error about integer size'
     );
+  });
+
+  it('should correctly decode various DER integer representations', function () {
+    const cases = [
+      // 1‑byte positive integer (0x7F)
+      { value: '\x7F', expected: 127, description: 'single‑byte positive integer' },
+
+      // 1‑byte negative integer (0xFF => -1)
+      { value: '\xFF', expected: -1, description: 'single‑byte negative integer' },
+
+      // 2‑byte positive integer (0x0100 => 256)
+      { value: '\x01\x00', expected: 256, description: 'two‑byte positive integer 0x0100' },
+
+      // 2‑byte negative integer (0xFF7F => -129)
+      { value: '\xFF\x7F', expected: -129, description: 'two‑byte negative integer 0xFF7F' },
+
+      // Maximum 32‑bit signed positive (0x7FFFFFFF)
+      { value: '\x7F\xFF\xFF\xFF', expected: 2147483647, description: 'max 32‑bit positive integer' },
+
+      // Minimum 32‑bit signed negative (0x80000000)
+      { value: '\x80\x00\x00\x00', expected: -2147483648, description: 'min 32‑bit negative integer' },
+
+      // 5‑byte value exceeds 32‑bit limit → error
+      {
+        value: '\x00\x01\x00\x00\x00',
+        expectedError: 'Integer too large; max is 32-bits.',
+        description: 'five‑byte integer exceeds 32‑bit limit'
+      },
+
+      // Empty string → error (forge does not support zero‑length integer)
+      {
+        value: '',
+        expectedError: 'Only 8, 16, 24, or 32 bits supported: 0',
+        description: 'empty string (zero‑length integer)'
+      },
+
+      // Buffer input (forge.util.createBuffer)
+      { value: util.createBuffer('\x01\x00'), expected: 256, description: 'buffer input' },
+
+      // Single‑byte zero (0x00)
+      { value: '\x00', expected: 0, description: 'single‑byte zero' },
+
+      // Leading zero required for positive 0x0080 => 128
+      { value: '\x00\x80', expected: 128, description: 'two‑byte positive with leading zero (0x0080)' },
+
+      // Single‑byte negative 0x80 => -128
+      { value: '\x80', expected: -128, description: 'single‑byte negative 0x80' },
+
+      // Extra sign byte (0xFF80) should still be -128
+      { value: '\xFF\x80', expected: -128, description: 'two‑byte negative with extra 0xFF sign byte' },
+
+      // Negative 0xFF00 => -256
+      { value: '\xFF\x00', expected: -256, description: 'two‑byte negative integer 0xFF00' },
+
+      // Three‑byte positive (0x010203 => 66051)
+      { value: '\x01\x02\x03', expected: 66051, description: 'three‑byte positive integer' },
+
+      // Non‑minimal leading zeros (0x00000100) → 256
+      { value: '\x00\x00\x01\x00', expected: 256, description: 'four‑byte integer with leading zeros' },
+
+      // Empty Forge buffer → error (same reason as empty string)
+      {
+        value: util.createBuffer(''),
+        expectedError: 'Only 8, 16, 24, or 32 bits supported: 0',
+        description: 'empty Forge buffer'
+      },
+
+      // Invalid type (number) → TypeError
+      {
+        value: 12345,
+        expectedError: 'bytes.length is not a function',
+        description: 'invalid argument type (number)'
+      }
+    ];
+
+    // Iterate over the table and assert expected behaviour
+    cases.forEach((c) => {
+      if (c.expectedError) {
+        // Expect the function to throw with the exact message
+        assert.throws(
+          () => asn1.derToInteger(c.value),
+          (err) => err instanceof Error && err.message === c.expectedError,
+          `Expected error "${c.expectedError}" for case: ${c.description}`
+        );
+      } else {
+        // Normal decoding – result must match the expected integer
+        const result = asn1.derToInteger(c.value);
+        assert.strictEqual(
+          result,
+          c.expected,
+          `Incorrect decoding for case: ${c.description}`
+        );
+      }
+    });
   });
 });

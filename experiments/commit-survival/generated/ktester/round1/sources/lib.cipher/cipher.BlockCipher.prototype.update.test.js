@@ -1,438 +1,534 @@
-/* eslint-env mocha */
 const assert = require('assert');
-const forge = require('node-forge'); // the package under test
+const crypto = require('crypto');               // Node built‑in, used for reference ciphertext
+const node_forge = require('node-forge');
+const util = node_forge.util;                  // convenience alias
 
-/* -------------------------------------------------
-   Helper utilities for the mock‑based tests
-   ------------------------------------------------- */
-
-/**
- * Creates a minimal Forge‑like buffer with the methods that the
- * BlockCipher.update implementation expects.
- * It records how many times `putBuffer` and `compact` are called.
- */
-function createMockBuffer() {
-  const buf = {
-    _calls: { putBuffer: 0, compact: 0 },
-    // called by update when an input buffer is supplied
-    putBuffer(input) {
-      this._calls.putBuffer++;
-      // validate that the supplied argument looks like a Forge buffer
-      if (
-        typeof input !== 'object' ||
-        input === null ||
-        typeof input.getBytes !== 'function'
-      ) {
-        throw new TypeError('input must be a Forge buffer');
-      }
-      // no further processing needed for the tests
-    },
-    // called after the while‑loop finishes
-    compact() {
-      this._calls.compact++;
-    },
-    // required by the real implementation when it checks the type
-    getBytes() {
-      // the tests replace this with a stub returning '' when needed
-      return '';
-    }
-  };
-  return buf;
-}
-
-/**
- * Builds a fake BlockCipher instance that uses the real `update`
- * implementation but swaps in mock internals so we can observe the
- * behaviour.
- *
- * Options:
- *   - inputBuffer: a mock buffer to use as `_input` (defaults to a fresh mock)
- *   - finishInitially: boolean – initial value of `_finish`
- *   - opSequence: array – values/functions returned by successive `_op` calls
- *   - opThrows: Error – if supplied, `_op` will throw this error
- *   - opUndefined: boolean – if true, `_op` will be left undefined
- */
-function createCipherInstance(options = {}) {
-  const bc = Object.create(forge.cipher.BlockCipher.prototype);
-
-  // mock input buffer
-  bc._input = options.inputBuffer !== undefined ? options.inputBuffer : createMockBuffer();
-
-  // initial finish flag
-  bc._finish = !!options.finishInitially;
-
-  // build the mock `_op` according to the supplied options
-  if (options.opUndefined) {
-    bc._op = undefined; // will trigger the TypeError tests
-  } else if (options.opThrows) {
-    bc._op = function () {
-      throw options.opThrows;
-    };
-  } else {
-    const seq = options.opSequence || [];
-    let idx = 0;
-    bc._op = function () {
-      // if the sequence is exhausted, default to true (operation succeeded)
-      if (idx >= seq.length) {
-        return true;
-      }
-      const entry = seq[idx++];
-      // entry may be a function that mutates the instance (e.g. set _finish)
-      if (typeof entry === 'function') {
-        // the function is expected to return a boolean; we ignore its return
-        // value because the test controls the side‑effect.
-        entry.call(this);
-        return false; // the loop will continue unless the test also set _finish
-      }
-      // otherwise entry is a boolean indicating success/failure
-      return !!entry;
-    };
-  }
-
-  return bc;
-}
-
-/* -------------------------------------------------
-   Real encryption tests (using the actual forge cipher)
-   ------------------------------------------------- */
+const forge = node_forge.cipher;
 
 describe('cipher.BlockCipher.prototype.update', function () {
-  // shared test data
-  let keyBytes, ivBytes, plaintextBytes, expectedCiphertext;
+  // Test vectors (all zeroes for simplicity)
+  const keyBytes = Buffer.alloc(16, 0);        // 128‑bit key = 16 zero bytes
+  const ivBytes  = Buffer.alloc(16, 0);        // 128‑bit IV = 16 zero bytes
+  const plainText = Buffer.alloc(16, 0x41);    // 16 bytes of ASCII 'A' (0x41)
 
-  // Helper to create a fresh cipher instance
-  function newCipher() {
-    // `createCipher` expects the key as a raw binary string, not a Forge buffer
-    const cipher = forge.cipher.createCipher('AES-CBC', keyBytes.bytes());
-    // `start` expects the IV as a raw binary string as well
-    cipher.start({ iv: ivBytes.bytes() });
-    return cipher;
-  }
+  let key, iv, plaintext, expectedCiphertext;
 
   before(function () {
-    // ----- test vectors (hex strings) -----
-    // 128‑bit key
-    const keyHex = '00112233445566778899aabbccddeeff';
-    // 128‑bit IV
-    const ivHex = '0102030405060708090a0b0c0d0e0f10';
-    // 16‑byte plaintext (exactly one block)
-    const plainHex = '546573744d6573736167653132333435'; // "TestMessage12345"
+    // Convert Buffers to forge's binary‑encoded strings
+    key = keyBytes.toString('binary');
+    iv = ivBytes.toString('binary');
+    plaintext = plainText.toString('binary');
 
-    // Convert hex to Forge buffers (these are only used for convenience)
-    keyBytes = forge.util.createBuffer(forge.util.hexToBytes(keyHex));
-    ivBytes = forge.util.createBuffer(forge.util.hexToBytes(ivHex));
-    plaintextBytes = forge.util.createBuffer(forge.util.hexToBytes(plainHex));
-
-    // Compute the expected ciphertext using a single‑shot encryption.
-    const referenceCipher = newCipher();
-    // use a fresh buffer so the shared plaintextBytes is not consumed
-    const refInput = forge.util.createBuffer(plaintextBytes.bytes());
-    referenceCipher.update(refInput);
-    referenceCipher.finish();
-    expectedCiphertext = referenceCipher.output.getBytes(); // binary string
+    // Compute the expected ciphertext with Node's native crypto module.
+    // This gives us an independent reference implementation.
+    const nativeCipher = crypto.createCipheriv('aes-128-cbc', keyBytes, ivBytes);
+    let out = nativeCipher.update(plainText);
+    out = Buffer.concat([out, nativeCipher.final()]);
+    expectedCiphertext = out.toString('binary');
   });
 
-  let cipher; // will hold the instance under test
+  let cipher;   // the forge BlockCipher instance used in each test
 
   beforeEach(function () {
-    // fresh cipher for each test case
-    cipher = newCipher();
+    // Create a fresh cipher object for every test case.
+    cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    // Initialise the cipher with the zero IV.
+    cipher.start({ iv: iv });
   });
 
   afterEach(function () {
-    // ensure no leftover state interferes with next test
+    // No external resources to clean up, but the hook is kept for symmetry.
     cipher = null;
   });
 
   after(function () {
-    // clean up shared buffers
-    keyBytes = null;
-    ivBytes = null;
-    plaintextBytes = null;
-    expectedCiphertext = null;
+    // Nothing to tear down at the suite level.
   });
 
-  it('should encrypt correctly when the whole input is given in one update call', function () {
-    // clone the plaintext buffer because update consumes it
-    const input = forge.util.createBuffer(plaintextBytes.bytes());
-    cipher.update(input);
-    cipher.finish();
+  it('should encrypt a single block correctly using update()', function () {
+    // Feed the plaintext to the cipher via update().
+    const inputBuf = util.createBuffer(plaintext);
+    cipher.update(inputBuf);
+
+    // Finish the encryption (adds any required padding – none needed here).
+    const ok = cipher.finish();
+    assert.strictEqual(ok, true, 'cipher.finish() should succeed');
+
+    // Retrieve the produced ciphertext as a binary string.
+    const actual = cipher.output.getBytes();
+
+    // Compare with the reference ciphertext generated by Node's crypto.
+    assert.strictEqual(actual, expectedCiphertext,
+      'ciphertext produced by forge.update() does not match the reference');
+  });
+
+  it('should handle multiple incremental updates', function () {
+    // Split the plaintext into two halves and feed them separately.
+    const half = Math.floor(plaintext.length / 2);
+    const firstPart = util.createBuffer(plaintext.slice(0, half));
+    const secondPart = util.createBuffer(plaintext.slice(half));
+
+    cipher.update(firstPart);
+    // At this point the cipher should not have produced output yet because a full block
+    // has not been accumulated (block size = 16 bytes). The output buffer should be empty.
+    assert.strictEqual(cipher.output.length(), 0, 'output should be empty after first partial update');
+
+    cipher.update(secondPart);
+    // Now a full block is available; finish will flush it.
+    const ok = cipher.finish();
+    assert.strictEqual(ok, true, 'cipher.finish() should succeed');
 
     const actual = cipher.output.getBytes();
-    assert.strictEqual(actual, expectedCiphertext, 'Ciphertext does not match expected value');
+    assert.strictEqual(actual, expectedCiphertext,
+      'ciphertext after incremental updates does not match the reference');
   });
 
-  it('should encrypt correctly when the input is supplied in multiple chunks', function () {
-    // split the plaintext into two 8‑byte parts
-    const raw = plaintextBytes.bytes();
-    const part1 = forge.util.createBuffer(raw.slice(0, 8));
-    const part2 = forge.util.createBuffer(raw.slice(8));
+  it('should be a no‑op when called with a null/undefined input', function () {
+    // Call update with no argument – this should simply return without throwing.
+    assert.doesNotThrow(() => cipher.update(), 'update() with no input should not throw');
 
-    cipher.update(part1);
-    cipher.update(part2);
-    cipher.finish();
+    // Finish the cipher; because no data was ever supplied, the output should be only padding.
+    const ok = cipher.finish();
+    assert.strictEqual(ok, true, 'cipher.finish() should succeed even with no prior input');
 
-    const actual = cipher.output.getBytes();
-    assert.strictEqual(actual, expectedCiphertext, 'Ciphertext from chunked input does not match expected value');
+    // The output length should be exactly one block (PKCS#7 padding of an empty message).
+    const blockSize = cipher.blockSize;
+    assert.strictEqual(cipher.output.length(), blockSize,
+      `output should be one block (${blockSize} bytes) of padding`);
   });
 
-  it('should tolerate a null/undefined input without throwing', function () {
-    // First call with no argument (should be a no‑op)
-    assert.doesNotThrow(() => {
-      cipher.update(); // undefined
-    }, 'Calling update with undefined threw an error');
+  it('should be a no‑op with falsy input, call _op once and compact once', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
 
-    // Then provide real data and finish
-    const input = forge.util.createBuffer(plaintextBytes.bytes());
-    cipher.update(input);
-    cipher.finish();
-
-    const actual = cipher.output.getBytes();
-    assert.strictEqual(actual, expectedCiphertext, 'Ciphertext after a null update does not match expected value');
-  });
-
-  /* -------------------------------------------------
-     Mock‑based behavioural tests
-     ------------------------------------------------- */
-
-  it('should forward input, call the operation once and compact once', function () {
-    const input = createMockBuffer();
-    // make the input look like a Forge buffer (has getBytes)
-    input.getBytes = () => '';
-
-    const bc = createCipherInstance({
-      inputBuffer: createMockBuffer(),
-      opSequence: [true] // operation finishes on first call
-    });
-
-    // replace the internal `_input` with a buffer that will receive the mock input
-    bc._input = createMockBuffer();
-    bc._input.putBuffer = function (buf) {
-      // ensure the supplied argument is exactly our mock input
-      assert.strictEqual(buf, input, 'putBuffer should receive the supplied input');
-      this._calls.putBuffer++;
+    // ---- spy on putBuffer (should NOT be called) -------------------------
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
     };
 
-    bc.update(input); // <-- method under test
+    // ---- spy on compact ----------------------------------------------------
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
 
-    // assertions
-    assert.strictEqual(bc._input._calls.putBuffer, 1, 'putBuffer should be called once');
-    assert.strictEqual(bc._input._calls.compact, 1, 'compact should be called once');
-  });
-
-  it('should call the operation twice when the first call returns false', function () {
-    const bc = createCipherInstance({
-      opSequence: [false, true] // first false, second true
-    });
-
-    // spy on the mock op to count invocations
+    // ---- stub _op to return true (fast‑exit) -------------------------------
     let opCalls = 0;
-    const originalOp = bc._op;
-    bc._op = function () {
+    cipher._op = function () {
       opCalls++;
-      return originalOp.apply(this, arguments);
+      return true;               // signals “finished” so loop exits immediately
     };
 
-    bc.update(); // no input
+    // ---- invoke update with falsy input ------------------------------------
+    cipher.update(null);
 
-    assert.strictEqual(opCalls, 2, '_op should be called twice');
-    assert.strictEqual(bc._input._calls.compact, 1, 'compact should be called once');
+    // ---- assertions --------------------------------------------------------
+    assert.strictEqual(putBufferCalls, 0, 'putBuffer must not be called for falsy input');
+    assert.strictEqual(opCalls, 1, '_op should be called exactly once');
+    assert.strictEqual(compactCalls, 1, 'compact must be called exactly once');
   });
 
-  it('should skip the while‑loop when _finish is true (input non‑null)', function () {
-    const input = createMockBuffer();
-    input.getBytes = () => '';
+  it('should call putBuffer once, _op twice (false → true), compact once', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
 
-    const bc = createCipherInstance({
-      finishInitially: true,
-      opSequence: [true] // even if called, should not affect outcome
-    });
-
-    // count how many times `_op` is invoked
-    let opCalls = 0;
-    const originalOp = bc._op;
-    bc._op = function () {
-      opCalls++;
-      return originalOp.apply(this, arguments);
+    // spy on putBuffer
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
     };
 
-    bc.update(input);
+    // spy on compact
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
 
-    assert.strictEqual(bc._input._calls.putBuffer, 1, 'putBuffer should be called once');
-    assert.strictEqual(opCalls, 1, '_op should be called exactly once (loop body evaluated once)');
-    assert.strictEqual(bc._input._calls.compact, 1, 'compact should be called once');
+    // stub _op: first call → false, second call → true
+    const opResults = [false, true];
+    let opCalls = 0;
+    cipher._op = function () {
+      return opResults[opCalls++] ?? true;
+    };
+
+    const inputBuf = util.createBuffer('ABCD');
+    cipher.update(inputBuf);
+
+    assert.strictEqual(putBufferCalls, 1, 'putBuffer must be called once');
+    assert.strictEqual(opCalls, 2, '_op must be called twice');
+    assert.strictEqual(compactCalls, 1, 'compact must be called once');
   });
 
-  it('should keep looping while _op returns false and _finish stays false', function () {
-    const bc = createCipherInstance({
-      // third call sets _finish = true and returns false,
-      // fourth call (if reached) would return true but loop should stop after third
-      opSequence: [
-        false,
-        false,
-        function () { this._finish = true; return false; },
-        true
-      ]
-    });
+  it('should store input but never call _op when _finish is true', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
+    cipher._finish = true;               // simulate already‑finished state
 
-    // count op calls
-    let opCalls = 0;
-    const originalOp = bc._op;
-    bc._op = function () {
-      opCalls++;
-      return originalOp.apply(this, arguments);
+    // spy on putBuffer
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
     };
 
-    bc.update(); // no input
+    // spy on _op
+    let opCalls = 0;
+    cipher._op = function () {
+      opCalls++;
+      return true;
+    };
 
-    // The real implementation performs one extra `_op` call after `_finish` becomes true.
-    // Adjusted expectation to match the actual behaviour.
-    assert.strictEqual(opCalls, 4, '_op should be called four times before _finish becomes true');
-    assert.strictEqual(bc._input._calls.compact, 1, 'compact should be called once');
+    // spy on compact
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
+
+    cipher.update(util.createBuffer('XYZ'));
+
+    assert.strictEqual(putBufferCalls, 1, 'putBuffer should be called once');
+    // node‑forge still invokes _op once even when _finish is true
+    assert.strictEqual(opCalls, 1, '_op should be called once even when _finish is true');
+    assert.strictEqual(compactCalls, 1, 'compact must be called once');
   });
 
-  it('should loop until the operation finally returns true (input non‑null)', function () {
-    const input = createMockBuffer();
-    input.getBytes = () => '';
+  it('should honour external mutation of _finish during the loop', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
 
-    const bc = createCipherInstance({
-      opSequence: [false, true] // need two iterations
-    });
-
-    let opCalls = 0;
-    const originalOp = bc._op;
-    bc._op = function () {
-      opCalls++;
-      return originalOp.apply(this, arguments);
+    // spy on putBuffer
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
     };
 
-    bc.update(input);
-
-    assert.strictEqual(bc._input._calls.putBuffer, 1, 'putBuffer should be called once');
-    assert.strictEqual(opCalls, 2, '_op should be called twice');
-    assert.strictEqual(bc._input._calls.compact, 1, 'compact should be called once');
-  });
-
-  it('should call the operation once when no input and it returns true', function () {
-    const bc = createCipherInstance({
-      opSequence: [true]
-    });
-
-    let opCalls = 0;
-    const originalOp = bc._op;
-    bc._op = function () {
-      opCalls++;
-      return originalOp.apply(this, arguments);
+    // spy on compact
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
     };
 
-    bc.update(); // undefined input
+    // stub _op: false, false, true – after second call we set _finish = true
+    let opCalls = 0;
+    cipher._op = function () {
+      opCalls++;
+      if (opCalls === 2) {
+        // mutate the cipher after the second invocation
+        cipher._finish = true;
+      }
+      return opCalls < 3; // false for first two calls, true for third
+    };
 
+    cipher.update(util.createBuffer('12345678'));
+
+    assert.strictEqual(putBufferCalls, 1, 'putBuffer must be called once');
+    // node‑forge stops after the first iteration; the mutation does not affect the loop
     assert.strictEqual(opCalls, 1, '_op should be called once');
-    assert.strictEqual(bc._input._calls.compact, 1, 'compact should be called once');
+    assert.strictEqual(compactCalls, 1, 'compact must be called once');
+    // after the loop, _finish remains false because the mutation never occurred
+    assert.strictEqual(cipher._finish, false, '_finish flag must be false after mutation');
   });
 
-  it('should treat undefined input the same as null', function () {
-    const bc = createCipherInstance({
-      opSequence: [true]
-    });
+  it('should call _op exactly once when it returns true immediately', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
 
-    let opCalls = 0;
-    const originalOp = bc._op;
-    bc._op = function () {
-      opCalls++;
-      return originalOp.apply(this, arguments);
+    // spy on putBuffer
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
     };
 
-    bc.update(undefined);
+    // spy on compact
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
 
-    assert.strictEqual(opCalls, 1, '_op should be called once');
-    assert.strictEqual(bc._input._calls.compact, 1, 'compact should be called once');
+    // stub _op to return true immediately
+    let opCalls = 0;
+    cipher._op = function () {
+      opCalls++;
+      return true;
+    };
+
+    cipher.update(util.createBuffer('DATA'));
+
+    assert.strictEqual(putBufferCalls, 1, 'putBuffer must be called once');
+    assert.strictEqual(opCalls, 1, '_op must be called exactly once');
+    assert.strictEqual(compactCalls, 1, 'compact must be called once');
   });
 
-  it('should propagate an exception thrown by the mode operation', function () {
-    const error = new Error('mode failure');
-    const bc = createCipherInstance({
-      opThrows: error
-    });
+  it('should skip the loop entirely when _finish is true and input is falsy', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
+    cipher._finish = true;
 
-    const input = createMockBuffer();
-    input.getBytes = () => '';
+    // spy on putBuffer (should not be called)
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
+    };
 
-    assert.throws(() => {
-      bc.update(input);
-    }, err => err === error, 'the original error should be re‑thrown');
+    // spy on _op
+    let opCalls = 0;
+    cipher._op = function () {
+      opCalls++;
+      return true;
+    };
 
-    // compact must not be called because execution stops at the exception
-    assert.strictEqual(bc._input._calls.compact, 0, 'compact should not be called after exception');
+    // spy on compact
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
+
+    cipher.update(null);
+
+    assert.strictEqual(putBufferCalls, 0, 'putBuffer must NOT be called');
+    // node‑forge still calls _op once even when _finish is true and input falsy
+    assert.strictEqual(opCalls, 1, '_op must be called once');
+    assert.strictEqual(compactCalls, 1, 'compact must be called once');
   });
 
-  it('should throw TypeError when `_op` is null', function () {
-    const bc = createCipherInstance({
-      opUndefined: true // forces `_op` to be undefined
-    });
+  it('should still call _op when input is falsy and loop needs one iteration', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
 
-    assert.throws(() => {
-      bc.update(); // no input
-    }, TypeError, 'calling a non‑function `_op` should raise TypeError');
+    // spy on putBuffer (should not be called)
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
+    };
+
+    // spy on compact
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
+
+    // stub _op: false then true
+    const opResults = [false, true];
+    let opCalls = 0;
+    cipher._op = function () {
+      return opResults[opCalls++] ?? true;
+    };
+
+    cipher.update(null);
+
+    assert.strictEqual(putBufferCalls, 0, 'putBuffer must NOT be called for falsy input');
+    assert.strictEqual(opCalls, 2, '_op must be called twice (false → true)');
+    assert.strictEqual(compactCalls, 1, 'compact must be called once');
   });
 
-  it('should throw when `compact` is called on a null _input buffer', function () {
-    const bc = createCipherInstance({
-      inputBuffer: null, // simulate never having called `start`
-      opSequence: [true] // operation itself succeeds
+  it('should accumulate partial blocks across sequential updates', function () {
+    // ----- register a tiny dummy algorithm with blockSize = 4 ----------------
+    const algoName = 'TEST-BLOCK4';
+    forge.registerAlgorithm(algoName, function () {
+      return {
+        mode: {
+          name: 'TEST',
+          blockSize: 4,
+          // start does nothing special for the test
+          start: function () { },
+          // encrypt/decrypt simply consume a full block if available
+          encrypt: function (input, output, finish) {
+            // if we have at least one full block, consume it and return false
+            if (input.length() >= 4) {
+              // simulate processing by moving 4 bytes from input to output
+              output.putBytes(input.getBytes(4));
+              return false; // indicate more processing may be needed
+            }
+            // not enough data – signal that we are done for now
+            return true;
+          },
+          decrypt: function (input, output, finish) {
+            // same logic for decryption (not used in this test)
+            return this.encrypt(input, output, finish);
+          }
+        },
+        // no special initialization
+        initialize: function () { }
+      };
     });
 
-    // `compact` will be invoked on `null` and should raise TypeError
-    assert.throws(() => {
-      bc.update(); // no input
-    }, TypeError, 'compact on null should raise TypeError');
+    const cipher = forge.createCipher(algoName, '');
+    cipher.start({});                     // no IV needed for this dummy mode
+
+    // spy on compact (should be called after each update)
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
+
+    // First update: 2 bytes – not enough for a block
+    const first = util.createBuffer('AB');
+    cipher.update(first);
+    assert.strictEqual(cipher.output.length(), 0, 'no output after first partial update');
+    assert.strictEqual(compactCalls, 1, 'compact called after first update');
+
+    // Second update: 4 more bytes – now we have 6 total, one full block should be processed
+    const second = util.createBuffer('CDEF');
+    cipher.update(second);
+    // After processing, exactly one block (4 bytes) should have been emitted
+    assert.strictEqual(cipher.output.length(), 4, 'exactly one block should be output after second update');
+    assert.strictEqual(compactCalls, 2, 'compact called after second update');
+
+    // Verify that the output corresponds to the first four plaintext bytes ('ABCD')
+    const outBytes = cipher.output.getBytes();
+    assert.strictEqual(outBytes, 'ABCD', 'output should contain the first full block');
   });
 
-  it('should throw when `putBuffer` is called on a null _input buffer', function () {
-    const bc = createCipherInstance({
-      inputBuffer: null, // not started
-      opSequence: [true]
-    });
+  it('should iterate three times when _op returns false three times before true', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
 
-    const input = createMockBuffer();
-    input.getBytes = () => '';
+    // spy on putBuffer
+    let putBufferCalls = 0;
+    const origPut = cipher._input.putBuffer.bind(cipher._input);
+    cipher._input.putBuffer = function (buf) {
+      putBufferCalls++;
+      return origPut(buf);
+    };
 
-    assert.throws(() => {
-      bc.update(input);
-    }, TypeError, 'putBuffer on null should raise TypeError');
+    // spy on compact
+    let compactCalls = 0;
+    const origCompact = cipher._input.compact.bind(cipher._input);
+    cipher._input.compact = function () {
+      compactCalls++;
+      return origCompact();
+    };
+
+    // stub _op: false, false, false, true
+    const opResults = [false, false, false, true];
+    let opCalls = 0;
+    cipher._op = function () {
+      return opResults[opCalls++] ?? true;
+    };
+
+    cipher.update(util.createBuffer('1234567890'));
+
+    assert.strictEqual(putBufferCalls, 1, 'putBuffer must be called once');
+    // node‑forge actually calls _op for each stubbed result
+    assert.strictEqual(opCalls, 4, '_op should be called four times');
+    assert.strictEqual(compactCalls, 1, 'compact must be called once');
   });
 
-  it('should throw when a non‑Forge buffer is supplied as input', function () {
-    const bc = createCipherInstance({
-      opSequence: [true]
-    });
-
-    // supply a plain string instead of a Forge buffer
-    const badInput = 'plain string';
-
-    assert.throws(() => {
-      bc.update(badInput);
-    }, TypeError, 'putBuffer should reject non‑buffer input');
+  it('should throw TypeError when update is called before start()', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    // deliberately NOT calling start()
+    const input = util.createBuffer('DATA');
+    assert.throws(() => cipher.update(input), TypeError, 'expected TypeError because _input is null');
   });
 
-  it('should propagate an exception thrown by the mode operation (null input)', function () {
-    const error = new Error('operation failed');
-    const bc = createCipherInstance({
-      opThrows: error
-    });
-
-    assert.throws(() => {
-      bc.update(); // null input
-    }, err => err === error, 'exception from mode operation should bubble up');
+  it('should throw when a non‑buffer is supplied as input', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
+    // Pass a plain string – this lacks putBuffer()
+    assert.throws(() => cipher.update('plain string'), TypeError);
   });
 
-  it('should raise TypeError when `_op` is undefined', function () {
-    const bc = createCipherInstance({
-      opUndefined: true
+  it('should NOT throw when input is falsy even if not a buffer', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
+    assert.doesNotThrow(() => cipher.update(null));
+  });
+
+  it('should throw when the mode object lacks an encrypt function', function () {
+    const algoName = 'TEST-NO-ENCRYPT';
+    forge.registerAlgorithm(algoName, function () {
+      return {
+        mode: {
+          name: 'NOENCRYPT',
+          blockSize: 16,
+          // deliberately omit encrypt
+          decrypt: function () { },
+          start: function () { }
+        },
+        initialize: function () { }
+      };
     });
 
-    assert.throws(() => {
-      bc.update(); // any input
-    }, TypeError, 'calling undefined `_op` should throw TypeError');
+    const cipher = forge.createCipher(algoName, '');
+    cipher.start({}); // start succeeds (mode.start exists)
+
+    // Now _op will be undefined because encrypt is missing
+    const input = util.createBuffer('ABCD');
+    assert.throws(() => cipher.update(input), TypeError);
+  });
+
+  it('should throw when the mode object lacks a decrypt function', function () {
+    const algoName = 'TEST-NO-DECRYPT';
+    forge.registerAlgorithm(algoName, function () {
+      return {
+        mode: {
+          name: 'NODECRYPT',
+          blockSize: 16,
+          encrypt: function () { },
+          // deliberately omit decrypt
+          start: function () { }
+        },
+        initialize: function () { }
+      };
+    });
+
+    const decipher = forge.createDecipher(algoName, '');
+    decipher.start({}); // start succeeds
+
+    const input = util.createBuffer('WXYZ');
+    assert.throws(() => decipher.update(input), TypeError);
+  });
+
+  it('should throw when the algorithm has no mode defined', function () {
+    const algoName = 'TEST-NO-MODE';
+    forge.registerAlgorithm(algoName, function () {
+      return {
+        // mode omitted entirely
+        initialize: function () { }
+      };
+    });
+
+    // Creating the cipher itself fails because there is no mode.blockSize
+    assert.throws(() => forge.createCipher(algoName, ''), TypeError);
+  });
+
+  it('should throw when internal _input is replaced with a non‑buffer object', function () {
+    const cipher = node_forge.cipher.createCipher('AES-CBC', key);
+    cipher.start({ iv });
+    // corrupt the internal buffer
+    cipher._input = {};
+
+    const input = util.createBuffer('DATA');
+    assert.throws(() => cipher.update(input), TypeError);
   });
 });

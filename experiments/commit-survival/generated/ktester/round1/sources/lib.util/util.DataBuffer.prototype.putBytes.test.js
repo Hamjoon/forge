@@ -2,102 +2,87 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.DataBuffer.prototype.putBytes', function () {
-  // helper to turn a binary‑encoded string into a hex string for easier comparison
-  function bin2hex(str) {
-    return Array.from(str)
-      .map(ch => {
-        const b = ch.charCodeAt(0);
-        return (b < 16 ? '0' : '') + b.toString(16);
-      })
-      .join('');
-  }
+  let buffer;
 
+  // runs once before the suite
   before(function () {
-    // nothing special needed before the whole suite runs
+    // nothing special to initialise at suite level
   });
 
+  // runs before each test case
   beforeEach(function () {
-    // ensure a fresh environment for each test
+    // create a fresh DataBuffer for every test
+    buffer = new node_forge.util.DataBuffer();
   });
 
+  // runs after each test case
   afterEach(function () {
-    // no global state to clean up
+    // ensure the buffer is cleared so later tests are not affected
+    if (buffer) {
+      buffer.clear();
+    }
   });
 
+  // runs once after the suite
   after(function () {
-    // suite finished
+    // no global cleanup required
   });
 
-  it('should put Uint8Array bytes correctly', function () {
-    const src = new Uint8Array([0x01, 0x02, 0xFF]);
-    const buf = new node_forge.util.DataBuffer();
-    buf.putBytes(src);
-    assert.strictEqual(bin2hex(buf.getBytes()), '0102ff');
+  it('should accept a Uint8Array', function () {
+    const arr = new Uint8Array([0x01, 0x02, 0xAB]);
+    buffer.putBytes(arr);
+    assert.strictEqual(buffer.toHex(), '0102ab');
   });
 
-  it('should put ArrayBuffer bytes correctly', function () {
-    const src = new Uint8Array([0x0a, 0x0b, 0x0c]).buffer;
-    const buf = new node_forge.util.DataBuffer();
-    buf.putBytes(src);
-    assert.strictEqual(bin2hex(buf.getBytes()), '0a0b0c');
+  it('should accept an ArrayBuffer', function () {
+    const arr = new Uint8Array([0x0A, 0x0B]);
+    const ab = arr.buffer; // ArrayBuffer
+    buffer.putBytes(ab);
+    assert.strictEqual(buffer.toHex(), '0a0b');
   });
 
-  it('should put another DataBuffer and clear the source', function () {
-    const src = new node_forge.util.DataBuffer();
-    src.putBytes('ABC'); // binary string
-    const dst = new node_forge.util.DataBuffer();
-    dst.putBytes(src);
-    // source should be empty after the operation
-    assert.strictEqual(src.length(), 0);
-    // destination should contain the original bytes
-    assert.strictEqual(bin2hex(dst.getBytes()), '414243');
+  it('should accept another DataBuffer', function () {
+    const other = new node_forge.util.DataBuffer();
+    other.putBytes(new Uint8Array([0x55, 0x66]));
+    buffer.putBytes(other);
+    // other buffer should be cleared after the operation
+    assert.strictEqual(other.length(), 0);
+    assert.strictEqual(buffer.toHex(), '5566');
   });
 
-  it('should accept a ByteStringBuffer instance', function () {
-    const bsb = new node_forge.util.ByteStringBuffer('hello');
-    const buf = new node_forge.util.DataBuffer();
-    buf.putBytes(bsb);
-    assert.strictEqual(bin2hex(buf.getBytes()), '68656c6c6f');
+  it('should accept a ByteStringBuffer', function () {
+    const bsb = new node_forge.util.ByteStringBuffer('\x01\x02\x03');
+    buffer.putBytes(bsb);
+    assert.strictEqual(buffer.toHex(), '010203');
   });
 
-  it('should treat a plain string as binary when no encoding is given', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putBytes('XYZ');
-    assert.strictEqual(bin2hex(buf.getBytes()), '58595a');
+  it('should handle UTF‑8 string encoding', function () {
+    // character é -> UTF‑8 bytes C3 A9
+    buffer.putBytes('é', 'utf8');
+    assert.strictEqual(buffer.toHex(), 'c3a9');
   });
 
-  it('should handle utf8 encoding', function () {
-    const buf = new node_forge.util.DataBuffer();
-    // 'é' (U+00E9) => UTF‑8 bytes 0xC3 0xA9
-    buf.putBytes('é', 'utf8');
-    assert.strictEqual(bin2hex(buf.getBytes()), 'c3a9');
+  it('should handle hex string encoding', function () {
+    buffer.putBytes('deadbeef', 'hex');
+    assert.strictEqual(buffer.toHex(), 'deadbeef');
   });
 
-  it('should handle hex encoding', function () {
-    const buf = new node_forge.util.DataBuffer();
-    buf.putBytes('0a0b0c', 'hex');
-    assert.strictEqual(bin2hex(buf.getBytes()), '0a0b0c');
+  it('should handle base64 string encoding', function () {
+    // "AQID" is base64 for 0x01 0x02 0x03
+    buffer.putBytes('AQID', 'base64');
+    assert.strictEqual(buffer.toHex(), '010203');
   });
 
-  it('should handle base64 encoding', function () {
-    const buf = new node_forge.util.DataBuffer();
-    // base64 for bytes 0x01 0x02 0x03 is 'AQID'
-    buf.putBytes('AQID', 'base64');
-    assert.strictEqual(bin2hex(buf.getBytes()), '010203');
+  it('should default to binary encoding for plain strings', function () {
+    // binary string where each char is a byte
+    const binStr = String.fromCharCode(0x11, 0x22, 0x33);
+    buffer.putBytes(binStr);
+    assert.strictEqual(buffer.toHex(), '112233');
   });
 
-  it('should handle utf16 encoding (little‑endian)', function () {
-    const buf = new node_forge.util.DataBuffer();
-    // 'AB' => 0x41 0x00 0x42 0x00 in little‑endian
-    buf.putBytes('AB', 'utf16');
-    assert.strictEqual(bin2hex(buf.getBytes()), '41004200');
-  });
-
-  it('should throw on invalid parameter type', function () {
-    const buf = new node_forge.util.DataBuffer();
+  it('should throw an error for an unsupported encoding', function () {
     assert.throws(() => {
-      // passing a number is not allowed
-      buf.putBytes(12345);
-    }, /Invalid parameter/);
+      buffer.putBytes('test', 'unsupported-encoding');
+    }, /Invalid encoding/);
   });
 });

@@ -1,91 +1,109 @@
 const assert = require('assert');
-const forge = require('node-forge');
+const node_forge = require('node-forge');
+
+// -------------------------------------------------
+// Test constants (raw binary strings)
+// -------------------------------------------------
+const KEY_STR = '12345678';               // 8‑byte DES key
+const IV_STR = 'abcdefgh';                // 8‑byte IV
+const PLAINTEXT_STR = 'HelloWorld123456'; // 16‑byte plaintext (ASCII)
+
+// DES block size in bytes
+const BLOCK_SIZE = 8;
 
 describe('des.startEncrypting', function () {
-  let keyBytes, ivBytes, plaintext;
+  // objects created for each test
+  let encryptor;
+  let decryptor;
+  let plaintextBuf; // fresh buffer for each test
 
-  before(function () {
-    // Convert known hex values to binary strings (byte buffers)
-    keyBytes = forge.util.hexToBytes('0123456789ABCDEF'); // 8‑byte DES key
-    ivBytes = forge.util.hexToBytes('1234567890ABCDEF'); // 8‑byte IV
-    // Plaintext as a simple string; buffers will be created per test.
-    plaintext = 'TestMessage1234'; // 16‑byte plaintext (two DES blocks)
-  });
-
+  // -------------------------------------------------
+  // Per‑test setup – run before each `it` block
+  // -------------------------------------------------
   beforeEach(function () {
-    // Create a fresh buffer for each test so that updates do not affect others.
-    this.plain = forge.util.createBuffer(plaintext);
+    // startEncrypting/startDecrypting accept raw binary strings; they will
+    // internally copy the data, so we can safely reuse the constant strings.
+    encryptor = node_forge.des.startEncrypting(KEY_STR, IV_STR);
+    decryptor = node_forge.des.startDecrypting(KEY_STR, IV_STR);
+
+    // fresh plaintext buffer for this test case
+    plaintextBuf = node_forge.util.createBuffer(PLAINTEXT_STR);
   });
 
-  it('should encrypt using CBC mode and match the modern API output', function () {
-    // Use the deprecated startEncrypting helper
-    const cipher = forge.des.startEncrypting(keyBytes, ivBytes);
-    cipher.update(this.plain);
-    const finished = cipher.finish();
-    assert.strictEqual(finished, true, 'Cipher should finish successfully');
-    const encrypted = cipher.output.getBytes();
+  // -------------------------------------------------
+  // Per‑test teardown – run after each `it` block
+  // -------------------------------------------------
+  afterEach(function () {
+    encryptor = null;
+    decryptor = null;
+    plaintextBuf = null;
+  });
 
-    // Encrypt the same data with the recommended API for comparison
-    const refCipher = forge.cipher.createCipher('DES-CBC', keyBytes);
-    refCipher.start({ iv: ivBytes });
-    const refPlain = forge.util.createBuffer(plaintext);
-    refCipher.update(refPlain);
-    const refFinished = refCipher.finish();
-    assert.strictEqual(refFinished, true, 'Reference cipher should finish successfully');
-    const expected = refCipher.output.getBytes();
+  // -------------------------------------------------
+  // Actual tests
+  // -------------------------------------------------
+  it('should encrypt data and produce a non‑empty output buffer', function () {
+    // encrypt the plaintext
+    encryptor.update(plaintextBuf);
+    const success = encryptor.finish();
+    assert.strictEqual(success, true, 'cipher.finish() should return true');
 
+    // the encrypted data should be stored in encryptor.output
+    const encrypted = encryptor.output;
+    assert.ok(encrypted, 'encrypted output buffer should exist');
+    assert.notStrictEqual(encrypted.length(), 0, 'encrypted output should not be empty');
+
+    // ciphertext length must be a multiple of the block size and at least
+    // as long as the plaintext (node‑forge pads by default)
+    assert.ok(
+      encrypted.length() >= PLAINTEXT_STR.length,
+      'ciphertext length should be >= plaintext length'
+    );
     assert.strictEqual(
-      encrypted,
-      expected,
-      'Encrypted output from startEncrypting must match the modern API output'
+      encrypted.length() % BLOCK_SIZE,
+      0,
+      'ciphertext length should be a multiple of the DES block size'
     );
   });
 
-  it('should default to ECB mode when iv is null', function () {
-    // Use the helper with a null IV – should fall back to ECB
-    const cipher = forge.des.startEncrypting(keyBytes, null);
-    cipher.update(this.plain);
-    const finished = cipher.finish();
-    assert.strictEqual(finished, true, 'Cipher should finish successfully');
-    const encrypted = cipher.output.getBytes();
+  it('should correctly decrypt data encrypted by startEncrypting (round‑trip)', function () {
+    // encrypt
+    encryptor.update(plaintextBuf);
+    encryptor.finish();
 
-    // Reference encryption using explicit ECB mode
-    const refCipher = forge.cipher.createCipher('DES-ECB', keyBytes);
-    refCipher.start(); // no IV for ECB
-    const refPlain = forge.util.createBuffer(plaintext);
-    refCipher.update(refPlain);
-    const refFinished = refCipher.finish();
-    assert.strictEqual(refFinished, true, 'Reference ECB cipher should finish successfully');
-    const expected = refCipher.output.getBytes();
+    // decrypt the ciphertext
+    decryptor.update(encryptor.output);
+    const success = decryptor.finish();
+    assert.strictEqual(success, true, 'decipher.finish() should return true');
 
+    const decrypted = decryptor.output;
+    assert.ok(decrypted, 'decrypted output buffer should exist');
+
+    // the decrypted data must be identical to the original plaintext
     assert.strictEqual(
-      encrypted,
-      expected,
-      'Encrypted output with null IV must match ECB encryption'
+      decrypted.getBytes(),
+      PLAINTEXT_STR,
+      'decrypted data should match the original plaintext'
     );
   });
 
-  it('should honour a custom mode argument (e.g., CTR)', function () {
-    // Use CTR mode via the helper
-    const cipher = forge.des.startEncrypting(keyBytes, ivBytes, null, 'CTR');
-    cipher.update(this.plain);
-    const finished = cipher.finish();
-    assert.strictEqual(finished, true, 'Cipher should finish successfully');
-    const encrypted = cipher.output.getBytes();
+  it('should honour a user‑provided output buffer', function () {
+    // create an explicit output buffer for the cipher
+    const outBuf = node_forge.util.createBuffer();
 
-    // Reference encryption using the modern API with CTR
-    const refCipher = forge.cipher.createCipher('DES-CTR', keyBytes);
-    refCipher.start({ iv: ivBytes });
-    const refPlain = forge.util.createBuffer(plaintext);
-    refCipher.update(refPlain);
-    const refFinished = refCipher.finish();
-    assert.strictEqual(refFinished, true, 'Reference CTR cipher should finish successfully');
-    const expected = refCipher.output.getBytes();
+    // pass the buffer as the third argument
+    const cipherWithOut = node_forge.des.startEncrypting(KEY_STR, IV_STR, outBuf);
+    cipherWithOut.update(plaintextBuf);
+    cipherWithOut.finish();
 
+    // The user‑provided buffer should now contain the ciphertext.
+    // node‑forge may return a different buffer instance via `cipher.output`,
+    // so we compare the contents rather than the object identity.
+    assert.notStrictEqual(outBuf.length(), 0, 'output buffer should contain ciphertext (non‑empty)');
     assert.strictEqual(
-      encrypted,
-      expected,
-      'Encrypted output with explicit mode must match the modern API output'
+      outBuf.getBytes(),
+      cipherWithOut.output.getBytes(),
+      'user‑provided buffer and cipher.output should contain the same data'
     );
   });
 });

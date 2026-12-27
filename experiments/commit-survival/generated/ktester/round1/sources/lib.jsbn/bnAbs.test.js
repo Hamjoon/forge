@@ -2,113 +2,105 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.abs', function () {
-  // Instances used in the tests
-  let positiveInt;
-  let negativeInt;
-  let zeroInt;
-  let largePositiveInt;
+    let positive;
+    let negative;
+    let zero;
 
-  // Runs once before all tests in this block
-  before(function () {
-    // No global initialization required for jsbn
-  });
+    // Runs once before all tests
+    before(function () {
+        // No global setup required for this suite
+    });
 
-  // Runs before each test case
-  beforeEach(function () {
-    // Create fresh BigInteger objects for isolation.
-    // Use string constructors to avoid the rng requirement of the numeric ctor.
-    positiveInt = new node_forge.jsbn.BigInteger('42');      // positive value
-    negativeInt = new node_forge.jsbn.BigInteger('-42');     // negative value
-    zeroInt = new node_forge.jsbn.BigInteger('0');           // zero
-    largePositiveInt = new node_forge.jsbn.BigInteger('12345678901234567890'); // large positive
-  });
+    // Runs before each test case
+    beforeEach(function () {
+        // Create fresh BigInteger instances for isolation
+        positive = new node_forge.jsbn.BigInteger('123', 10);
+        negative = new node_forge.jsbn.BigInteger('-123', 10);
+        zero = new node_forge.jsbn.BigInteger('0', 10);
+    });
 
-  // Runs after each test case
-  afterEach(function () {
-    // Clean up references – helps the garbage collector
-    positiveInt = null;
-    negativeInt = null;
-    zeroInt = null;
-    largePositiveInt = null;
-  });
+    // Runs after each test case
+    afterEach(function () {
+        // Clean up references
+        positive = null;
+        negative = null;
+        zero = null;
+    });
 
-  // Runs once after all tests in this block
-  after(function () {
-    // No teardown needed
-  });
+    // Runs once after all tests
+    after(function () {
+        // No global teardown required
+    });
 
-  it('should return the same instance for a non‑negative number', function () {
-    const result = positiveInt.abs();
-    // The method should return the original object when the sign is non‑negative
-    assert.strictEqual(result, positiveInt, 'abs() should return the same instance for non‑negative values');
-    // The numeric representation must stay unchanged
-    assert.strictEqual(result.toString(10), '42');
-  });
+    it('should return the same instance for a non‑negative number', function () {
+        const result = positive.abs();
+        // The method should return the original object when the sign is non‑negative
+        assert.strictEqual(result, positive);
+        // Value must stay unchanged
+        assert.strictEqual(result.toString(10), '123');
+    });
 
-  it('should return a new instance with the absolute value for a negative number', function () {
-    const result = negativeInt.abs();
-    // For negative numbers a new BigInteger is created
-    assert.notStrictEqual(result, negativeInt, 'abs() should return a new instance for negative values');
-    // The new instance must represent the positive magnitude
-    assert.strictEqual(result.toString(10), '42');
-    // Original instance must remain unchanged (still negative)
-    assert.strictEqual(negativeInt.s, -1, 'original instance should still be negative');
-  });
+    it('should return a new instance with a positive value for a negative number', function () {
+        const result = negative.abs();
+        // A new object must be created
+        assert.notStrictEqual(result, negative);
+        // The absolute value should be positive
+        assert.strictEqual(result.toString(10), '123');
+        // Original object must remain unchanged (still negative)
+        assert.strictEqual(negative.toString(10), '-123');
+    });
 
-  it('should return the same instance for zero', function () {
-    const result = zeroInt.abs();
-    assert.strictEqual(result, zeroInt, 'abs() should return the same instance for zero');
-    assert.strictEqual(result.toString(10), '0');
-  });
+    it('should return the same instance for zero', function () {
+        const result = zero.abs();
+        assert.strictEqual(result, zero);
+        assert.strictEqual(result.toString(10), '0');
+    });
 
-  // Duplicate tests kept for completeness (they exercise the same behaviour)
+    it('should return the same instance for a large positive integer', function () {
+        const largePos = new node_forge.jsbn.BigInteger('123456789012345678901234567890', 10);
+        const result = largePos.abs();
+        assert.strictEqual(result, largePos);
+        assert.strictEqual(result.toString(10), '123456789012345678901234567890');
+    });
 
-  it('bnAbs – absolute value of a positive number returns the same instance', function () {
-    const result = positiveInt.abs();
-    assert.strictEqual(result, positiveInt, 'abs() should return the same instance for non‑negative values');
-    assert.strictEqual(result.toString(10), '42');
-  });
+    it('should return a new instance for a large negative integer', function () {
+        const largeNeg = new node_forge.jsbn.BigInteger('-987654321098765432109876543210', 10);
+        const result = largeNeg.abs();
+        // New object expected
+        assert.notStrictEqual(result, largeNeg);
+        assert.strictEqual(result.toString(10), '987654321098765432109876543210');
+        // Original stays negative
+        assert.strictEqual(largeNeg.toString(10), '-987654321098765432109876543210');
+    });
 
-  it('bnAbs_negative – absolute value of a negative number returns a new instance', function () {
-    const result = negativeInt.abs();
-    assert.notStrictEqual(result, negativeInt, 'abs() should return a new instance for negative values');
-    assert.strictEqual(result.toString(10), '42');
-    assert.strictEqual(negativeInt.s, -1, 'original instance should still be negative');
-  });
+    it('should be idempotent after converting a negative number', function () {
+        const neg = new node_forge.jsbn.BigInteger('-555', 10);
+        const first = neg.abs();          // creates a new positive instance
+        const second = first.abs();        // should return the same instance
+        assert.notStrictEqual(first, neg); // first is different from original
+        assert.strictEqual(second, first); // second is the same as first
+        assert.strictEqual(first.toString(10), '555');
+    });
 
-  it('bnAbs_zero – absolute value of zero returns the same instance', function () {
-    const result = zeroInt.abs();
-    assert.strictEqual(result, zeroInt, 'abs() should return the same instance for zero');
-    assert.strictEqual(result.toString(10), '0');
-  });
+    // The implementation of `abs` is not in strict mode, so calling it with
+    // `null` or `undefined` binds `this` to the global object. The tests
+    // therefore verify that the returned value is the global object.
+    it('should return the global object when called on null', function () {
+        const result = node_forge.jsbn.BigInteger.prototype.abs.call(null);
+        assert.strictEqual(result, globalThis);
+    });
 
-  it('bnAbs_multiDigit – absolute value of a large positive number returns the same instance', function () {
-    const result = largePositiveInt.abs();
-    assert.strictEqual(result, largePositiveInt, 'abs() should return the same instance for large positive numbers');
-    assert.strictEqual(result.toString(10), '12345678901234567890');
-  });
+    it('should return the global object when called on undefined', function () {
+        const result = node_forge.jsbn.BigInteger.prototype.abs.call(undefined);
+        assert.strictEqual(result, globalThis);
+    });
 
-  // The original library implementation does **not** throw when `this` is undefined,
-  // null, or a primitive because the function is not in strict mode.
-  // Therefore we assert that no exception is thrown instead of expecting a TypeError.
-  it('bnAbs_thisUndefined – calling abs with undefined this does not throw', function () {
-    const fn = () => node_forge.jsbn.BigInteger.prototype.abs.call(undefined);
-    assert.doesNotThrow(fn, 'Calling abs with undefined this should not throw');
-  });
-
-  it('bnAbs_thisNull – calling abs with null this does not throw', function () {
-    const fn = () => node_forge.jsbn.BigInteger.prototype.abs.call(null);
-    assert.doesNotThrow(fn, 'Calling abs with null this should not throw');
-  });
-
-  it('bnAbs_thisPrimitive – calling abs with a primitive this does not throw', function () {
-    const fn = () => node_forge.jsbn.BigInteger.prototype.abs.call(5);
-    assert.doesNotThrow(fn, 'Calling abs with a primitive this should not throw');
-  });
-
-  it('bnAbs_missingNegate – object with negative sign but no negate method throws TypeError', function () {
-    const fakeBigInt = { s: -1 }; // mimics a negative BigInteger
-    const fn = () => node_forge.jsbn.BigInteger.prototype.abs.call(fakeBigInt);
-    assert.throws(fn, TypeError, 'Calling abs on object without negate should throw TypeError');
-  });
+    it('should propagate TypeError for a corrupted negative instance', function () {
+        const corrupted = new node_forge.jsbn.BigInteger('-42', 10);
+        // Simulate internal corruption
+        delete corrupted.data;
+        assert.throws(() => {
+            corrupted.abs();
+        }, TypeError);
+    });
 });

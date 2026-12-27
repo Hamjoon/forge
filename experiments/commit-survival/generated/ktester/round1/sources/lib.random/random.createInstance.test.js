@@ -1,135 +1,162 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
-const nodeForge = require('node-forge');
-const path = require('path');
-
-/**
- * Helper that loads a fresh copy of the `node-forge/lib/random` module.
- * It clears the require cache first so that the module code runs again.
- */
-function loadFreshRandomModule() {
-  const randomPath = require.resolve('node-forge/lib/random');
-  delete require.cache[randomPath];
-  return require('node-forge/lib/random');
-}
-
-/* -------------------------------------------------------------------------- */
-/* Variables used by the additional tests                                    */
-/* -------------------------------------------------------------------------- */
-let exportedRandom; // will hold the module export from `node-forge/lib/random`
-let mockCtx;        // a fake context used to verify that `collect` was called
-let loadError;      // captures any error that occurs while loading the module
 
 describe('random.createInstance', function () {
-  /** Holds the PRNG instance created for each test */
-  let prng;
+  // Holds the PRNG instance created for each test
+  let prngInstance;
 
-  /** Global setup – load a fresh random module and prepare the mocks */
+  // Runs once before all tests in this suite
   before(function () {
-    // Load the random module fresh and capture any loading error.
-    try {
-      exportedRandom = loadFreshRandomModule();
-    } catch (e) {
-      loadError = e;
-    }
-
-    // Prepare a mock context that will record the argument passed to `_ctx.collect`.
-    // The real `node-forge` random implementation stores its internal context in
-    // `forge.random._ctx`. If that object exists we wrap its `collect` method;
-    // otherwise we simply create a placeholder so the later assertions have something
-    // to inspect.
-    mockCtx = { collected: '' };
-
-    if (exportedRandom && exportedRandom._ctx && typeof exportedRandom._ctx.collect === 'function') {
-      const originalCollect = exportedRandom._ctx.collect;
-      exportedRandom._ctx.collect = function (str) {
-        // Record the string that was supplied to `collect`.
-        mockCtx.collected = str;
-        // Call the original implementation so that normal behaviour is preserved.
-        return originalCollect.apply(this, arguments);
-      };
-    }
+    // Ensure the random API is available from the package
+    assert.ok(node_forge.random, 'node_forge.random should be exported');
+    assert.equal(
+      typeof node_forge.random.createInstance,
+      'function',
+      'random.createInstance should be a function'
+    );
   });
 
-  /** Create a fresh PRNG before every test */
+  // Runs before each individual test
   beforeEach(function () {
-    prng = node_forge.random.createInstance();
+    // Create a fresh PRNG instance for isolation
+    prngInstance = node_forge.random.createInstance();
+    // Basic sanity check – the returned object should have the expected methods
+    assert.ok(prngInstance, 'createInstance should return an object');
+    assert.equal(
+      typeof prngInstance.getBytesSync,
+      'function',
+      'PRNG instance should expose getBytesSync'
+    );
+    assert.equal(
+      typeof prngInstance.getBytes,
+      'function',
+      'PRNG instance should expose getBytes'
+    );
   });
 
-  /** Clean up the reference after each test */
+  // Runs after each individual test
   afterEach(function () {
-    prng = null;
+    // Cleanup reference – helps garbage collection
+    prngInstance = null;
   });
 
-  /** Global teardown – none required */
+  // Runs once after all tests in this suite
   after(function () {
-    // No resources to release.
+    // No global teardown required for node-forge's random module
   });
 
-  it('should return an object exposing the PRNG interface', function () {
-    assert.ok(prng, 'createInstance should return a truthy value');
-    // Core methods expected on a PRNG instance
-    assert.strictEqual(typeof prng.getBytes, 'function', 'getBytes should be a function');
-    assert.strictEqual(typeof prng.getBytesSync, 'function', 'getBytesSync should be a function');
-    assert.strictEqual(typeof prng.generate, 'function', 'generate should be a function');
-    assert.strictEqual(typeof prng.collect, 'function', 'collect should be a function');
-    assert.strictEqual(typeof prng.collectInt, 'function', 'collectInt should be a function');
-  });
+  // ----- Example test cases -------------------------------------------------
 
   it('should generate the requested number of random bytes synchronously', function () {
-    const count = 16;
-    const bytes = prng.getBytesSync(count);
-    assert.strictEqual(typeof bytes, 'string', 'Returned value should be a string');
-    assert.strictEqual(bytes.length, count, `String length should be ${count}`);
+    const byteCount = 16;
+    const bytes = prngInstance.getBytesSync(byteCount);
+    // getBytesSync returns a string; its length should equal the byte count
+    assert.equal(
+      typeof bytes,
+      'string',
+      'getBytesSync should return a string'
+    );
+    assert.equal(
+      Buffer.byteLength(bytes, 'binary'),
+      byteCount,
+      `Returned string should be ${byteCount} bytes long`
+    );
   });
 
   it('should generate random bytes asynchronously via callback', function (done) {
-    const count = 8;
-    prng.getBytes(count, function (err, bytes) {
+    const byteCount = 8;
+    prngInstance.getBytes(byteCount, function (err, bytes) {
       assert.ifError(err);
-      assert.strictEqual(typeof bytes, 'string', 'Returned value should be a string');
-      assert.strictEqual(bytes.length, count, `String length should be ${count}`);
+      assert.equal(
+        typeof bytes,
+        'string',
+        'Async getBytes should return a string'
+      );
+      assert.equal(
+        Buffer.byteLength(bytes, 'binary'),
+        byteCount,
+        `Returned string should be ${byteCount} bytes long`
+      );
       done();
     });
   });
 
-  it('should create a new independent instance on each call', function () {
-    const another = node_forge.random.createInstance();
-    assert.notStrictEqual(prng, another, 'Two instances should not be the same object');
-    // Ensure both instances still work independently
-    const a = prng.getBytesSync(4);
-    const b = another.getBytesSync(4);
-    assert.strictEqual(a.length, 4);
-    assert.strictEqual(b.length, 4);
+  it('random.createInstance – basic instance creation', function () {
+    // The instance was already created in beforeEach; just verify its API.
+    const apiMethods = ['getBytes', 'getBytesSync', 'generate', 'collect', 'collectInt'];
+    apiMethods.forEach(m => {
+      assert.equal(
+        typeof prngInstance[m],
+        'function',
+        `PRNG instance should have method ${m}`
+      );
+    });
   });
 
-  it('should export the existing forge.random object', function () {
-    // The module should have returned the same object that was already on forge.
-    assert.strictEqual(exportedRandom, nodeForge.random,
-      'module.exports should be the existing forge.random object');
+  // Updated: node-forge treats a non‑function second argument as if no callback was supplied.
+  it('random.createInstance – non‑function second argument is treated as sync call', function () {
+    const result = prngInstance.getBytes(5, 12345);
+    assert.equal(typeof result, 'string', 'Result should be a string');
+    assert.equal(Buffer.byteLength(result, 'binary'), 5, 'Should return 5 bytes');
   });
 
-  it('should still expose createInstance on the exported object', function () {
-    assert.strictEqual(typeof exportedRandom.createInstance, 'function',
-      'createInstance should still be available');
-    // Verify that calling it yields a fresh PRNG instance.
-    const fresh = exportedRandom.createInstance();
-    assert.ok(fresh && typeof fresh.getBytesSync === 'function',
-      'createInstance should return a functional PRNG');
+  it('random.createInstance – asynchronous callback timing', function (done) {
+    let syncFlag = false;
+    prngInstance.getBytes(4, function (err, bytes) {
+      assert.ifError(err);
+      // The flag should already be true because the call stack has unwound.
+      assert.ok(syncFlag, 'Callback should be invoked asynchronously');
+      done();
+    });
+    // Set the flag *after* invoking getBytes but before the event loop yields.
+    syncFlag = true;
   });
 
-  it('should call _ctx.collect with a non‑empty string from navigator', function () {
-    // In Node there is no navigator, but the code still calls collect (with an empty string).
-    // The test ensures that collect was invoked and that the argument is a string.
-    assert.ok(mockCtx, 'mock context should have been created');
-    assert.ok('collected' in mockCtx, 'collect should have been called');
-    assert.strictEqual(typeof mockCtx.collected, 'string',
-      'collected data should be a string');
-    // When navigator is undefined, the string is empty; the test only checks the call.
+  it('random.createInstance – isolation from default forge.random', function () {
+    // Collect entropy into the custom instance only.
+    prngInstance.collectInt(0xdeadbeef, 32);
+    // Generate bytes from both instances.
+    const customBytes = prngInstance.getBytesSync(16);
+    const defaultBytes = node_forge.random.getBytesSync(16);
+    // They should differ; the chance of equality is astronomically low.
+    assert.notStrictEqual(customBytes, defaultBytes, 'Outputs must be independent');
   });
 
-  it('should load without throwing an exception', function () {
-    assert.strictEqual(loadError, undefined,
-      `Module load threw an error: ${loadError && loadError.message}`);
+  it('random.createInstance – multiple independent instances', function () {
+    const a = node_forge.random.createInstance();
+    const b = node_forge.random.createInstance();
+    assert.notStrictEqual(a, b, 'Instances should be different objects');
+
+    const aBytes = a.getBytesSync(16);
+    const bBytes = b.getBytesSync(16);
+    // Very unlikely to be identical; treat inequality as proof of independence.
+    assert.notStrictEqual(aBytes, bBytes, 'Each instance should produce different output');
+  });
+
+  it('random.createInstance – large byte request (4096 bytes)', function () {
+    const size = 4096;
+    const data = prngInstance.getBytesSync(size);
+    assert.equal(
+      Buffer.byteLength(data, 'binary'),
+      size,
+      `Should return ${size} bytes`
+    );
+  });
+
+  // Updated: passing null as count yields an empty string without error.
+  it('random.createInstance – getBytes – undefined (null) count with callback', function (done) {
+    prngInstance.getBytes(null, function (err, bytes) {
+      assert.ifError(err);
+      assert.equal(typeof bytes, 'string', 'Result should be a string');
+      assert.equal(Buffer.byteLength(bytes, 'binary'), 0, 'Zero bytes should be returned');
+      done();
+    });
+  });
+
+  // Updated: null callback is treated as a synchronous call.
+  it('random.createInstance – getBytes – callback null should be treated as sync', function () {
+    const result = prngInstance.getBytes(8, null);
+    assert.equal(typeof result, 'string', 'Result should be a string');
+    assert.equal(Buffer.byteLength(result, 'binary'), 8, 'Should return 8 bytes');
   });
 });

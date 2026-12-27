@@ -3,328 +3,319 @@ const node_forge = require('node-forge');
 const forge = require('node-forge');
 
 describe('pki.certificationRequestFromPem', function () {
-  // Shared variables for the whole suite
   let keyPair;
   let csrPem;
-  let originalCsr;
-  let certPem; // PEM of a self‑signed certificate (used in a few tests)
+  let csrObj;
 
-  // Helper that simply forwards to the function under test.
-  function callFn(pem, computeHash, strict) {
-    return node_forge.pki.certificationRequestFromPem(pem, computeHash, strict);
+  // Helper to create a simple CSR PEM for testing
+  function createTestCsr() {
+    // generate a small RSA key pair (synchronous, 512 bits for speed)
+    const kp = node_forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 });
+    // create an empty CSR
+    const csr = node_forge.pki.createCertificationRequest();
+    // set subject attributes
+    csr.setSubject([
+      { name: 'commonName', value: 'example.org' },
+      { name: 'countryName', value: 'US' }
+    ]);
+    // assign public key and sign
+    csr.publicKey = kp.publicKey;
+    csr.sign(kp.privateKey);
+    // convert to PEM
+    const pem = node_forge.pki.certificationRequestToPem(csr);
+    return { pem, csr, kp };
   }
 
-  // -------------------------------------------------------------------------
-  // Suite level setup – generate a RSA key pair, a simple CSR and a cert once.
-  // -------------------------------------------------------------------------
   before(function () {
-    // Generate a small RSA key pair (synchronous for test speed)
-    keyPair = node_forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 });
+    // generate once for the whole suite
+    const result = createTestCsr();
+    csrPem = result.pem;
+    csrObj = result.csr;
+    keyPair = result.kp;
+  });
 
-    // Build a minimal CSR
-    originalCsr = node_forge.pki.createCertificationRequest();
-    originalCsr.publicKey = keyPair.publicKey;
-    originalCsr.setSubject([{
-      name: 'commonName',
-      value: 'example.org'
-    }]);
+  // expose some aliases used by later tests
+  const validCsrPem = () => csrPem;
+  const rsaKeyPair = () => keyPair;
+  const createRsaCsr = () => createTestCsr();
 
-    // Sign the CSR (default SHA‑1 digest)
-    originalCsr.sign(keyPair.privateKey);
+  it('should parse a valid CSR PEM and return an equivalent object', function () {
+    const parsed = node_forge.pki.certificationRequestFromPem(csrPem, true);
+    assert.strictEqual(parsed.version, 0);
+    const originalAttrs = csrObj.subject.attributes;
+    const parsedAttrs = parsed.subject.attributes;
+    assert.strictEqual(parsedAttrs.length, originalAttrs.length);
+    for (let i = 0; i < originalAttrs.length; ++i) {
+      assert.strictEqual(parsedAttrs[i].type, originalAttrs[i].type);
+      assert.strictEqual(parsedAttrs[i].value, originalAttrs[i].value);
+    }
+    assert.strictEqual(parsed.publicKey.n.toString(16), keyPair.publicKey.n.toString(16));
+    assert.strictEqual(parsed.publicKey.e.toString(16), keyPair.publicKey.e.toString(16));
+    assert.ok(parsed.signature);
+    assert.notStrictEqual(parsed.signature, '');
+  });
 
-    // Export to PEM – this is the input we will feed to the function under test
-    csrPem = node_forge.pki.certificationRequestToPem(originalCsr);
+  it('should compute the hash when computeHash flag is true', function () {
+    const parsed = node_forge.pki.certificationRequestFromPem(csrPem, true);
+    assert.ok(parsed.md);
+    assert.strictEqual(typeof parsed.md.digest, 'function');
+  });
 
-    // -----------------------------------------------------------------------
-    // Also create a self‑signed certificate (used in later error‑handling tests)
-    // -----------------------------------------------------------------------
+  it('should not compute the hash when computeHash flag is false or omitted', function () {
+    const parsed = node_forge.pki.certificationRequestFromPem(csrPem);
+    assert.strictEqual(parsed.md, null);
+  });
+
+  it('should throw an error for PEM data that is not a CSR', function () {
     const cert = node_forge.pki.createCertificate();
     cert.publicKey = keyPair.publicKey;
+    cert.privateKey = keyPair.privateKey;
     cert.serialNumber = '01';
     cert.validity.notBefore = new Date();
     cert.validity.notAfter = new Date();
-    cert.validity.notAfter.setFullYear(cert.validity.notBefore.getFullYear() + 1);
-    cert.setSubject(originalCsr.subject.attributes);
-    cert.setIssuer(originalCsr.subject.attributes);
+    cert.validity.notAfter.setFullYear(cert.validity.notAfter.getFullYear() + 1);
+    cert.setSubject([{ name: 'commonName', value: 'example.org' }]);
+    cert.setIssuer(cert.subject);
     cert.sign(keyPair.privateKey);
-    certPem = node_forge.pki.certificateToPem(cert);
+    const certPem = node_forge.pki.certificateToPem(cert);
+
+    assert.throws(() => {
+      node_forge.pki.certificationRequestFromPem(certPem);
+    }, err => /PEM header type is not "CERTIFICATE REQUEST"/.test(err.message));
   });
 
-  beforeEach(function () {
-    // nothing to do before each test
-  });
-
-  afterEach(function () {
-    // nothing to do after each test
-  });
-
-  after(function () {
-    // clean up references (helps GC in long test runs)
-    keyPair = null;
-    csrPem = null;
-    originalCsr = null;
-    certPem = null;
-  });
-
-  // -------------------------------------------------------------------------
-  // 1. Happy path – a valid PEM CSR is parsed correctly.
-  // -------------------------------------------------------------------------
-  it('should correctly parse a valid CSR PEM', function () {
-    const parsed = node_forge.pki.certificationRequestFromPem(csrPem, true);
-
-    // version is always 0 for PKCS#10
-    assert.strictEqual(parsed.version, 0, 'CSR version should be 0');
-
-    // the subject should contain the CN we set
-    const cnAttr = parsed.subject.getField('CN');
-    assert.ok(cnAttr, 'Subject should contain a CN attribute');
-    assert.strictEqual(cnAttr.value, 'example.org');
-
-    // the public key modulus should match the one we generated
-    assert.strictEqual(
-      parsed.publicKey.n.toString(16),
-      keyPair.publicKey.n.toString(16),
-      'Public key modulus should be identical'
-    );
-
-    // the signature OID should correspond to sha1WithRSAEncryption
-    const expectedOid = node_forge.pki.oids.sha1WithRSAEncryption;
-    assert.strictEqual(parsed.signatureOid, expectedOid);
-
-    // when computeHash === true, a digest object should be present
-    assert.ok(parsed.md, 'Digest (md) should be present when computeHash is true');
-    // the digest should have been updated – we can verify that digest length matches SHA‑1
-    const digestBytes = parsed.md.digest().getBytes();
-    assert.strictEqual(digestBytes.length, 20, 'SHA‑1 digest length should be 20 bytes');
-  });
-
-  // -------------------------------------------------------------------------
-  // 2. When the PEM header is not a CSR, an informative error is thrown.
-  // -------------------------------------------------------------------------
-  it('should throw an error for non‑CSR PEM headers', function () {
-    const badPem = csrPem
-      .replace('CERTIFICATE REQUEST', 'CERTIFICATE')
-      .replace('END CERTIFICATE REQUEST', 'END CERTIFICATE');
-
-    assert.throws(
-      () => {
-        node_forge.pki.certificationRequestFromPem(badPem);
-      },
-      err => err instanceof Error,
-      'Expected an error indicating an incorrect PEM header type'
-    );
-  });
-
-  // -------------------------------------------------------------------------
-  // 3. Encrypted PEMs are rejected – we simulate the minimal structure that
-  //    node‑forge would recognise as encrypted.
-  // -------------------------------------------------------------------------
-  it('should reject encrypted PEM data', function () {
-    // Minimal encrypted PEM: keep the original body but add Proc‑Type and DEK‑Info lines.
-    const lines = csrPem.split('\n');
-    // Insert Proc‑Type, DEK‑Info and a blank line after the header.
-    lines.splice(1, 0,
-      'Proc-Type: 4,ENCRYPTED',
-      'DEK-Info: DES-EDE3-CBC,0123456789ABCDEF',
-      ''
-    );
-    const encryptedPem = lines.join('\n');
-
-    assert.throws(
-      () => {
-        node_forge.pki.certificationRequestFromPem(encryptedPem);
-      },
-      err => err instanceof Error,
-      'Expected an error indicating the PEM is encrypted'
-    );
-  });
-
-  // -------------------------------------------------------------------------
-  // Additional variations using the helper `callFn`.
-  // -------------------------------------------------------------------------
-  it('parses a valid CSR PEM (computeHash = true, strict = false)', function () {
-    const parsed = callFn(csrPem, true, false);
-
-    assert.strictEqual(parsed.version, 0, 'CSR version should be 0');
-
-    const cn = parsed.subject.getField('CN');
-    assert.ok(cn, 'Subject should contain a CN attribute');
-    assert.strictEqual(cn.value, 'example.org');
-
-    assert.strictEqual(
-      parsed.publicKey.n.toString(16),
-      keyPair.publicKey.n.toString(16),
-      'Public key modulus should be identical'
-    );
-
-    const expectedOid = forge.pki.oids.sha1WithRSAEncryption;
-    assert.strictEqual(parsed.signatureOid, expectedOid);
-
-    assert.ok(parsed.md, 'Digest object (md) should be present');
-    const digestBytes = parsed.md.digest().getBytes();
-    assert.strictEqual(digestBytes.length, 20, 'SHA‑1 digest length should be 20 bytes');
-  });
-
-  it('parses a valid CSR PEM (computeHash = false, strict = false)', function () {
-    const parsed = callFn(csrPem, false, false);
-    assert.strictEqual(parsed.version, 0);
-    const cn = parsed.subject.getField('CN');
-    assert.ok(cn);
-    assert.strictEqual(cn.value, 'example.org');
-    // When computeHash is false, `md` should be null/undefined
-    assert.ok(!parsed.md, 'Digest object should not be present when computeHash is false');
-  });
-
-  it('parses a valid CSR PEM (computeHash = false, strict = true)', function () {
-    const parsed = callFn(csrPem, false, true);
-    assert.strictEqual(parsed.version, 0);
-    const cn = parsed.subject.getField('CN');
-    assert.ok(cn);
-    assert.strictEqual(cn.value, 'example.org');
-  });
-
-  it('handles undefined computeHash and strict (both omitted)', function () {
-    const parsed = callFn(csrPem);
-    assert.strictEqual(parsed.version, 0);
-    const cn = parsed.subject.getField('CN');
-    assert.ok(cn);
-    assert.strictEqual(cn.value, 'example.org');
-  });
-
-  it('handles undefined strict (computeHash = false, strict omitted)', function () {
-    const parsed = callFn(csrPem, false);
-    assert.strictEqual(parsed.version, 0);
-    const cn = parsed.subject.getField('CN');
-    assert.ok(cn);
-    assert.strictEqual(cn.value, 'example.org');
-  });
-
-  it('handles undefined computeHash (strict = true)', function () {
-    const parsed = callFn(csrPem, undefined, true);
-    assert.strictEqual(parsed.version, 0);
-    const cn = parsed.subject.getField('CN');
-    assert.ok(cn);
-    assert.strictEqual(cn.value, 'example.org');
-  });
-
-  it('throws an error when PEM header is not a CSR', function () {
-    const badPem = csrPem
-      .replace('CERTIFICATE REQUEST', 'CERTIFICATE')
-      .replace('END CERTIFICATE REQUEST', 'END CERTIFICATE');
-
-    assert.throws(
-      () => callFn(badPem),
-      err => err instanceof Error,
-      'Expected an error indicating an incorrect PEM header type'
-    );
-  });
-
-  it('rejects encrypted PEM data', function () {
-    const lines = csrPem.split('\n');
-    lines.splice(1, 0,
-      'Proc-Type: 4,ENCRYPTED',
-      'DEK-Info: DES-EDE3-CBC,0123456789ABCDEF',
-      ''
-    );
-    const encryptedPem = lines.join('\n');
-
-    assert.throws(
-      () => callFn(encryptedPem),
-      err => err instanceof Error,
-      'Expected an error indicating the PEM is encrypted'
-    );
-  });
-
-  it('propagates error for empty PEM string', function () {
-    assert.throws(
-      () => callFn(''),
-      err => err instanceof Error,
-      'Expected an error when decoding an empty PEM'
-    );
-  });
-
-  it('propagates error for PEM with invalid Base64 characters', function () {
-    const badBase64Pem = [
+  it('should throw an error when the PEM is encrypted (simulated)', function () {
+    // prepend encryption‑related headers **inside** the CSR PEM block
+    const bodyLines = csrPem
+      .split('\n')
+      .filter(l => l && !l.startsWith('-----BEGIN') && !l.startsWith('-----END'));
+    const encryptedPem = [
       '-----BEGIN CERTIFICATE REQUEST-----',
-      '@@@invalid-base64@@@',
+      'Proc-Type: 4,ENCRYPTED',
+      'DEK-Info: DES-EDE3-CBC,0123456789ABCDEF',
+      '',
+      ...bodyLines,
       '-----END CERTIFICATE REQUEST-----'
     ].join('\n');
 
-    assert.throws(
-      () => callFn(badBase64Pem),
-      err => err instanceof Error,
-      'Expected an error indicating invalid PEM encoding'
-    );
+    assert.throws(() => {
+      node_forge.pki.certificationRequestFromPem(encryptedPem);
+    }, err => /PEM is encrypted|Invalid PEM formatted message/.test(err.message));
   });
 
-  it('throws DER parsing error when strict = true and body is malformed', function () {
-    const malformedPem = [
+  it('should throw for PEM data that is not a CSR (wrong header)', function () {
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = rsaKeyPair().publicKey;
+    cert.privateKey = rsaKeyPair().privateKey;
+    cert.serialNumber = '01';
+    cert.validity.notBefore = new Date();
+    cert.validity.notAfter = new Date();
+    cert.validity.notAfter.setFullYear(cert.validity.notAfter.getFullYear() + 1);
+    cert.setSubject([{ name: 'commonName', value: 'example.org' }]);
+    cert.setIssuer(cert.subject);
+    cert.sign(rsaKeyPair().privateKey);
+    const certPem = forge.pki.certificateToPem(cert);
+
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(certPem);
+    }, err => /PEM header type is not "CERTIFICATE REQUEST"/.test(err.message));
+  });
+
+  it('should reject an encrypted PEM (simulated)', function () {
+    const encryptedPem = [
       '-----BEGIN CERTIFICATE REQUEST-----',
-      'ABCD',
+      'Proc-Type: 4,ENCRYPTED',
+      'DEK-Info: DES-EDE3-CBC,0123456789ABCDEF',
+      '',
+      'MIIB... (truncated)',
       '-----END CERTIFICATE REQUEST-----'
     ].join('\n');
 
-    assert.throws(
-      () => callFn(malformedPem, false, true),
-      err => err instanceof Error,
-      'Expected DER parsing error to be thrown'
-    );
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(encryptedPem);
+    }, err => /PEM is encrypted|Invalid PEM formatted message/.test(err.message));
   });
 
-  it('throws DER parsing error when body is empty (strict = false)', function () {
+  it('should accept a PEM with Proc‑Type not equal to ENCRYPTED', function () {
+    const pemWithHeader = [
+      'Proc-Type: 4,NO',
+      csrPem
+    ].join('\n');
+
+    const parsed = forge.pki.certificationRequestFromPem(pemWithHeader, true);
+    assert.strictEqual(parsed.version, 0);
+    assert.ok(parsed.signature);
+  });
+
+  it('should use the first PEM block when multiple blocks are present', function () {
+    const secondCsr = createRsaCsr().pem;
+    const multiPem = [csrPem, secondCsr].join('\n');
+    const parsed = forge.pki.certificationRequestFromPem(multiPem);
+    const cn = parsed.subject.getField('CN').value;
+    assert.strictEqual(cn, 'example.org');
+  });
+
+  it('should throw when the PEM body is empty', function () {
     const emptyBodyPem = [
       '-----BEGIN CERTIFICATE REQUEST-----',
       '',
       '-----END CERTIFICATE REQUEST-----'
     ].join('\n');
 
-    assert.throws(
-      () => callFn(emptyBodyPem, false, false),
-      err => err instanceof Error,
-      'Expected DER parsing error for empty body'
-    );
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(emptyBodyPem);
+    }, err => /Too few bytes/.test(err.message));
   });
 
-  it('throws an error when PEM contains a certificate instead of a CSR', function () {
-    assert.throws(
-      () => callFn(certPem, false, false),
-      err => err instanceof Error,
-      'Expected an error for non‑CSR PEM header'
-    );
+  it('should throw a validation error for malformed DER', function () {
+    const malformedPem = [
+      '-----BEGIN CERTIFICATE REQUEST-----',
+      'YWJjZGVmZ2hpamtsbW5vcA==', // "abcdefghijklmnopqrstuvwxyz"
+      '-----END CERTIFICATE REQUEST-----'
+    ].join('\n');
+
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(malformedPem);
+    }, err => /Too few bytes/.test(err.message));
   });
 
-  it('propagates validation error when ASN.1 object is not a CSR', function () {
-    const certAsCsrPem = certPem
-      .replace('CERTIFICATE', 'CERTIFICATE REQUEST')
-      .replace('END CERTIFICATE', 'END CERTIFICATE REQUEST');
+  it('should succeed with strict = false even if DER is truncated', function () {
+    const body = csrPem
+      .replace(/-----BEGIN CERTIFICATE REQUEST-----/, '')
+      .replace(/-----END CERTIFICATE REQUEST-----/, '')
+      .replace(/\s+/g, '')
+      .slice(0, -8); // truncate
 
-    assert.throws(
-      () => callFn(certAsCsrPem, false, false),
-      err => err instanceof Error,
-      'Expected validation error for non‑CSR ASN.1 structure'
-    );
+    const truncatedPem = [
+      '-----BEGIN CERTIFICATE REQUEST-----',
+      body,
+      '-----END CERTIFICATE REQUEST-----'
+    ].join('\n');
+
+    const parsed = forge.pki.certificationRequestFromPem(truncatedPem, false, false);
+    assert.ok(parsed);
+    assert.strictEqual(parsed.version, 0);
   });
 
-  it('propagates error when CSR public‑key OID is not RSA', function () {
-    // Save original implementation.
-    const original = forge.pki.certificationRequestFromAsn1;
+  it('should throw when strict = true and DER is truncated', function () {
+    const body = csrPem
+      .replace(/-----BEGIN CERTIFICATE REQUEST-----/, '')
+      .replace(/-----END CERTIFICATE REQUEST-----/, '')
+      .replace(/\s+/g, '')
+      .slice(0, -8); // truncate
 
-    // Stub to immediately throw the expected error.
-    forge.pki.certificationRequestFromAsn1 = function () {
-      const err = new Error('Cannot read public key. OID is not RSA.');
-      err.headerType = 'CERTIFICATE REQUEST';
-      throw err;
-    };
+    const truncatedPem = [
+      '-----BEGIN CERTIFICATE REQUEST-----',
+      body,
+      '-----END CERTIFICATE REQUEST-----'
+    ].join('\n');
 
-    try {
-      assert.throws(
-        () => callFn(csrPem, false, false),
-        err => err instanceof Error,
-        'Expected OID‑not‑RSA error to be propagated'
-      );
-    } finally {
-      // Restore original function to avoid side‑effects on other tests.
-      forge.pki.certificationRequestFromAsn1 = original;
-    }
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(truncatedPem, false, true);
+    }, err => /Too few bytes|invalid/i.test(err.message));
+  });
+
+  it('should use defaults when computeHash and strict are undefined', function () {
+    const parsed = forge.pki.certificationRequestFromPem(csrPem, undefined, undefined);
+    assert.strictEqual(parsed.md, null);
+    assert.ok(parsed);
+  });
+
+  it('should throw when the input cannot be parsed as PEM (no block)', function () {
+    const notPem = 'this is definitely not a PEM block';
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(notPem);
+    }, err => err instanceof Error);
+  });
+
+  it('should throw when the decoded PEM object lacks a `type` property', function () {
+    const weirdPem = [
+      '-----BEGIN -----',
+      csrPem
+        .replace(/-----BEGIN CERTIFICATE REQUEST-----/, '')
+        .replace(/-----END CERTIFICATE REQUEST-----/, '')
+        .trim(),
+      '-----END -----'
+    ].join('\n');
+
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(weirdPem);
+    }, err => /PEM header type is not "CERTIFICATE REQUEST"|Invalid PEM formatted message/.test(err.message));
+  });
+
+  it('should throw when the PEM block has no body (msg.body undefined)', function () {
+    const headerOnlyPem = [
+      '-----BEGIN CERTIFICATE REQUEST-----',
+      'Proc-Type: 4,NO',
+      'DEK-Info: DES-EDE3-CBC,0123456789AB',
+      // No blank line / base64 data
+      '-----END CERTIFICATE REQUEST-----'
+    ].join('\n');
+
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(headerOnlyPem);
+    }, err => /Too few bytes|Invalid PEM formatted message/.test(err.message));
+  });
+
+  it('should throw when PEM input is null', function () {
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(null);
+    }, err => err instanceof Error);
+  });
+
+  it('should reject a CSR whose public‑key algorithm OID is not RSA', function () {
+    const ecOid = '1.2.840.10045.2.1'; // id‑ecPublicKey
+    const subject = forge.pki.distinguishedNameToAsn1({
+      attributes: [{ type: forge.pki.oids.commonName, value: 'example.org' }]
+    });
+    const dummyKeyInfo = forge.asn1.create(
+      forge.asn1.Class.UNIVERSAL,
+      forge.asn1.Type.SEQUENCE,
+      true,
+      [
+        // algorithm identifier (EC OID)
+        forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+          forge.asn1.create(
+            forge.asn1.Class.UNIVERSAL,
+            forge.asn1.Type.OID,
+            false,
+            forge.asn1.oidToDer(ecOid).getBytes()
+          ),
+          forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.NULL, false, '')
+        ]),
+        // subjectPublicKey = BIT STRING (empty)
+        forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.BITSTRING, false,
+          String.fromCharCode(0x00))
+      ]
+    );
+
+    const cri = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.INTEGER, false,
+        forge.asn1.integerToDer(0).getBytes()),
+      subject,
+      dummyKeyInfo,
+      forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 0, true, [])
+    ]);
+
+    const sigOid = forge.pki.oids.sha256WithRSAEncryption;
+    const signature = forge.util.createBuffer('deadbeef', 'hex').bytes();
+
+    const csrAsn1 = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      cri,
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+        forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false,
+          forge.asn1.oidToDer(sigOid).getBytes()),
+        forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.NULL, false, '')
+      ]),
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.BITSTRING, false,
+        String.fromCharCode(0x00) + signature)
+    ]);
+
+    const der = forge.asn1.toDer(csrAsn1).getBytes();
+    const pem = forge.pem.encode({ type: 'CERTIFICATE REQUEST', body: der });
+
+    assert.throws(() => {
+      forge.pki.certificationRequestFromPem(pem);
+    }, err => /Cannot read public key/.test(err.message));
   });
 });

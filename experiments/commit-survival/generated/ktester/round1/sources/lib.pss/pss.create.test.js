@@ -1,567 +1,255 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/* -------------------------------------------------------------------------
- * Helper utilities used by several tests
- * ------------------------------------------------------------------------- */
-// Minimal hash object for legacy three‑argument form tests
-function dummyHash(digestLength) {
-  return { digestLength };
+// -----------------------------------------------------------------------------
+// Helper mocks used in several edge‑case tests
+// -----------------------------------------------------------------------------
+// (unchanged)
+/**
+ * Creates a mock message‑digest object whose .digest().getBytes() returns a
+ * string of the requested length (filled with zero bytes). The object mimics
+ * the minimal API used by forge's PSS implementation.
+ *
+ * @param {number} hLen – length of the hash output in bytes.
+ * @returns {{digest: Function}}
+ */
+function mockDigest(hLen) {
+  return {
+    // forge's md objects expose a .digest() method that returns an object
+    // with a .getBytes() method.
+    digest: () => ({
+      getBytes: () => '\x00'.repeat(hLen)
+    })
+  };
 }
 
-// Minimal MGF object for legacy tests – generate just returns a string of the
-// requested length (contents are irrelevant for creation‑only tests)
-function dummyMgf() {
+/**
+ * Creates a mock MGF object. The generated mask is either all zero bytes,
+ * or can be customised via the optional generator callback.
+ *
+ * @param {Function} [generator] – optional function(seed, len) returning a mask.
+ * @returns {{generate: Function}}
+ */
+function mockMgf(generator) {
   return {
-    generate: function (/*hash, len*/) {
-      return '\0'.repeat(arguments[1] || 0);
+    generate: (seed, len) => {
+      if (typeof generator === 'function') {
+        return generator(seed, len);
+      }
+      return '\x00'.repeat(len);
     }
   };
 }
 
-// Fixed PRNG used in deterministic‑output test and later custom‑PRNG test
-const FixedPrng = {
-  getBytesSync: function (len) {
-    return 'A'.repeat(len);
-  }
-};
+// -----------------------------------------------------------------------------
+// Real objects used in one of the tests
+// -----------------------------------------------------------------------------
+const realMd = node_forge.md.sha256.create();
+const realMgf = node_forge.mgf.mgf1.create(node_forge.md.sha256.create());
 
-/* -------------------------------------------------------------------------
- * Test suite for node_forge.pss.create
- * ------------------------------------------------------------------------- */
+// -----------------------------------------------------------------------------
+// Test suite
+// -----------------------------------------------------------------------------
 describe('pss.create', function () {
-  // RSA key pair used for encoding / verification
-  let keypair;
-  // Message digest and MGF instances reused across tests
-  let md;
-  let mgf;
-  // The PSS scheme object created in beforeEach
-  let pss;
-
-  // Helper that creates a valid encoded message (EM) for a given message and
-  // modulus size using the current `pss` instance (set up in beforeEach).
-  function generateValidEM(message, modBits) {
-    const h = node_forge.md.sha256.create();
-    h.start();
-    h.update(message);
-    return pss.encode(h, modBits);
-  }
+  // shared objects for the suite
+  let md;   // message‑digest instance
+  let mgf;  // mask‑generation‑function instance
+  const message = 'The quick brown fox jumps over the lazy dog';
+  const modBits = 1024; // typical RSA key size for the tests
 
   // -------------------------------------------------------------------------
-  // Generate a small RSA key pair once for the whole suite (asynchronously)
+  // Suite level initialization
   // -------------------------------------------------------------------------
-  before(function (done) {
-    // 512‑bit keys are fast enough for unit tests
-    node_forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 }, function (err, kp) {
-      if (err) return done(err);
-      keypair = kp;
-      done();
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // Create fresh PSS objects before each test
-  // -------------------------------------------------------------------------
-  beforeEach(function () {
-    // fresh digest / mgf for each test to avoid internal state leakage
+  before(function () {
+    // create a SHA‑256 digest and an MGF1 based on the same hash
     md = node_forge.md.sha256.create();
     mgf = node_forge.mgf.mgf1.create(node_forge.md.sha256.create());
-
-    // Create the PSS scheme with an explicit salt length (20 bytes)
-    pss = node_forge.pss.create({
-      md: md,
-      mgf: mgf,
-      saltLength: 20 // typical length for SHA‑256
-    });
   });
 
   // -------------------------------------------------------------------------
-  // No per‑test cleanup needed, but the hooks are kept for symmetry
+  // Per‑test preparation
   // -------------------------------------------------------------------------
-  afterEach(function () {
-    // Explicitly drop references (helps GC in long test runs)
-    md = null;
-    mgf = null;
-    pss = null;
-  });
-
-  after(function () {
-    // Release the generated key pair
-    keypair = null;
+  beforeEach(function () {
+    // reset the digest for every test so we start from a clean state
+    md.start();
+    md.update(message);
   });
 
   // -------------------------------------------------------------------------
-  // Test cases
+  // Tests
   // -------------------------------------------------------------------------
-
-  it('should return an object containing encode and verify functions', function () {
+  it('should return an object exposing encode and verify methods', function () {
+    const pss = node_forge.pss.create({ md, mgf, saltLength: 20 });
     assert.ok(pss);
     assert.strictEqual(typeof pss.encode, 'function');
     assert.strictEqual(typeof pss.verify, 'function');
   });
 
-  it('should encode a message and successfully verify the signature', function () {
-    const message = 'hello pss';
+  it('should encode a message and verify the signature using generated salt', function () {
+    const pss = node_forge.pss.create({ md, mgf, saltLength: 20 });
 
-    // ---- Encode -----------------------------------------------------------
-    md.start();
-    md.update(message);
-    const encoded = pss.encode(md, keypair.privateKey.n.bitLength());
+    // compute the message hash *before* calling encode (encode consumes the md)
+    const mHash = md.digest().getBytes();
 
-    // The encoded value must be a binary string of the expected length
-    const emLen = Math.ceil((keypair.privateKey.n.bitLength() - 1) / 8);
-    assert.strictEqual(encoded.length, emLen);
+    // create a fresh digest instance for the encode step
+    const freshMd = node_forge.md.sha256.create();
+    freshMd.start();
+    freshMd.update(message);
 
-    // ---- Verify -----------------------------------------------------------
-    // Compute the raw message hash (binary string) for verification
-    const hash = node_forge.md.sha256.create();
-    hash.start();
-    hash.update(message);
-    const mHash = hash.digest().getBytes();
+    // encode the digest
+    const em = pss.encode(freshMd, modBits);
 
-    const verified = pss.verify(mHash, encoded, keypair.privateKey.n.bitLength());
-    assert.strictEqual(verified, true);
+    // verification should succeed
+    const ok = pss.verify(mHash, em, modBits);
+    assert.strictEqual(ok, true);
   });
 
-  it('should throw when neither saltLength nor explicit salt is supplied', function () {
-    // Create a PSS scheme without saltLength and without a concrete salt
+  it('should encode and verify correctly when a concrete salt is supplied', function () {
+    // create a deterministic salt (20 bytes of 0xAA)
+    const saltBytes = String.fromCharCode(0xAA).repeat(20);
+    const saltBuf = node_forge.util.createBuffer(saltBytes);
+
+    const pss = node_forge.pss.create({ md, mgf, salt: saltBuf });
+
+    // compute hash before encode
+    const mHash = md.digest().getBytes();
+
+    // fresh digest for encoding
+    const freshMd = node_forge.md.sha256.create();
+    freshMd.start();
+    freshMd.update(message);
+
+    const em = pss.encode(freshMd, modBits);
+
+    const ok = pss.verify(mHash, em, modBits);
+    assert.strictEqual(ok, true);
+  });
+
+  it('should throw when neither salt nor saltLength is provided', function () {
     assert.throws(() => {
-      node_forge.pss.create({
-        md: md,
-        mgf: mgf
-        // missing saltLength / salt
-      });
+      node_forge.pss.create({ md, mgf });
     }, /Salt length not specified/);
   });
 
-  it('should throw when the provided explicit salt length does not match the salt', function () {
-    const explicitSalt = node_forge.util.createBuffer('abcd'); // 4 bytes
+  it('should throw when provided salt length does not match the actual salt', function () {
+    const badSalt = node_forge.util.createBuffer('short'); // length 5
     assert.throws(() => {
-      node_forge.pss.create({
-        md: md,
-        mgf: mgf,
-        saltLength: 8, // declared length differs from actual
-        salt: explicitSalt
-      });
+      node_forge.pss.create({ md, mgf, salt: badSalt, saltLength: 10 });
     }, /Given salt length does not match length of given salt/);
   });
 
-  it('recognises legacy three‑argument form', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
-    // Legacy call: (hash, mgf, saltLength)
-    const obj = node_forge.pss.create(hash, mgfObj, 20);
-    assert.ok(obj);
-    assert.strictEqual(typeof obj.encode, 'function');
-    assert.strictEqual(typeof obj.verify, 'function');
-  });
-
-  it('accepts explicit saltLength = 0', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
-    const obj = node_forge.pss.create({
-      md: hash,
-      mgf: mgfObj,
-      saltLength: 0
-    });
-    assert.ok(obj);
-  });
-
-  it('converts string salt to ByteBuffer', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
-    const obj = node_forge.pss.create({
-      md: hash,
-      mgf: mgfObj,
-      salt: 'abcd1234' // 8‑byte binary string
-    });
-    assert.ok(obj);
-  });
-
-  it('accepts a ByteBuffer as salt and derives sLen', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
-    const buf = node_forge.util.createBuffer(''.padEnd(8, '\0'));
-    const obj = node_forge.pss.create({
-      md: hash,
-      mgf: mgfObj,
-      salt: buf
-    });
-    assert.ok(obj);
-  });
-
-  it('throws when neither salt nor saltLength is supplied', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
+  it('should throw when neither salt nor saltLength is provided (real objects)', function () {
     assert.throws(() => {
-      node_forge.pss.create({
-        md: hash,
-        mgf: mgfObj
-      });
+      node_forge.pss.create({ md: realMd, mgf: realMgf });
     }, /Salt length not specified/);
   });
 
-  it('throws when declared saltLength does not match actual salt length', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
-    const buf = node_forge.util.createBuffer(''.padEnd(8, '\0'));
+  it('should throw when called via legacy three‑argument style without a salt length', function () {
+    const mockMd = mockDigest(20);
+    const mockMgfInst = mockMgf();
+    // legacy style is not supported; we pass an options object without saltLength
     assert.throws(() => {
-      node_forge.pss.create({
-        md: hash,
-        mgf: mgfObj,
-        saltLength: 5,
-        salt: buf
-      });
-    }, /Given salt length does not match length of given salt/);
+      node_forge.pss.create({ md: mockMd, mgf: mockMgfInst });
+    }, /Salt length not specified/);
   });
 
-  it('accepts zero‑length explicit ByteBuffer as salt', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
-    const emptyBuf = node_forge.util.createBuffer('');
-    const obj = node_forge.pss.create({
-      md: hash,
-      mgf: mgfObj,
-      salt: emptyBuf
-    });
-    assert.ok(obj);
-  });
+  it('encode should throw when the modulus is too small for the given hash', function () {
+    // Use a real SHA‑1 instance (hLen = 20) which provides the required .start()
+    const realSha1 = node_forge.md.sha1.create();
+    const pss = node_forge.pss.create({ md: realSha1, mgf: mockMgf(), saltLength: 0 });
 
-  it('throws when saltLength mismatches string salt length', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
+    // 8‑bit modulus → emLen = 1, which is < hLen + sLen + 2 (22)
     assert.throws(() => {
-      node_forge.pss.create({
-        md: hash,
-        mgf: mgfObj,
-        saltLength: 3,
-        salt: 'AB' // 2 bytes
-      });
-    }, /Given salt length does not match length of given salt/);
-  });
-
-  it('throws when options argument is null', function () {
-    assert.throws(() => {
-      node_forge.pss.create(null);
-    }, /read.*'md'/);
-  });
-
-  it('throws TypeError when md is missing (accessing digestLength)', function () {
-    const mgfObj = dummyMgf();
-    assert.throws(() => {
-      node_forge.pss.create({
-        mgf: mgfObj,
-        saltLength: 20
-      });
-    }, /read.*'digestLength'/);
-  });
-
-  it('throws TypeError when salt type is invalid (number)', function () {
-    const hash = dummyHash(20);
-    const mgfObj = dummyMgf();
-    assert.throws(() => {
-      node_forge.pss.create({
-        md: hash,
-        mgf: mgfObj,
-        salt: 12345,
-        saltLength: 4
-      });
-    }, /salt_.length is not a function/);
-  });
-
-  it('throws when message is too long for the given modulus', function () {
-    // Use a very small modulus (256‑bit) with default saltLength=20
-    const smallModBits = 256;
-    const hash = node_forge.md.sha256.create();
-    hash.start();
-    hash.update('any message');
-    assert.throws(() => {
-      pss.encode(hash, smallModBits);
+      pss.encode(realSha1, 8);
     }, /Message is too long to encrypt/);
   });
 
-  it('produces correctly sized output ending with 0xBC', function () {
-    const message = 'hello pss';
-    md.start();
-    md.update(message);
-    const em = pss.encode(md, keypair.privateKey.n.bitLength());
-
-    const emLen = Math.ceil((keypair.privateKey.n.bitLength() - 1) / 8);
-    assert.strictEqual(em.length, emLen, 'Encoded length matches expectation');
-    assert.strictEqual(em.charCodeAt(em.length - 1), 0xbc, 'Last byte is 0xBC');
-  });
-
-  it('produces deterministic output with a fixed PRNG', function () {
-    // Fixed PRNG that always returns the byte "A" (0x41)
-    const hash = node_forge.md.sha256.create();
-    const mgfObj = node_forge.mgf.mgf1.create(node_forge.md.sha256.create());
-
-    const pssFixed = node_forge.pss.create({
-      md: hash,
-      mgf: mgfObj,
-      saltLength: 4,
-      prng: FixedPrng
-    });
-
-    const msg = 'deterministic';
-    hash.start();
-    hash.update(msg);
-    const em = pssFixed.encode(hash, 1024); // 1024‑bit modulus
-
-    // The salt appears after the 0x01 marker in DB.
-    // To locate it we need to reverse‑engineer DB:
-    //   DB = PS || 0x01 || salt   (salt length = 4)
-    //   maskedDB is the first (emLen - hLen - 1) bytes of EM.
-    const emLen = Math.ceil((1024 - 1) / 8);
-    const hLen = hash.digestLength;
-    const maskLen = emLen - hLen - 1;
-    const maskedDB = em.substr(0, maskLen);
-
-    // Unmask using the same MGF (deterministic because H is deterministic)
-    const H = em.substr(maskLen, hLen);
-    const dbMask = mgfObj.generate(H, maskLen);
-    let DB = '';
-    for (let i = 0; i < maskLen; ++i) {
-      DB += String.fromCharCode(maskedDB.charCodeAt(i) ^ dbMask.charCodeAt(i));
-    }
-    // Clear leftmost excess bits (same as verify does)
-    const emBits = 1024 - 1;
-    const excessBits = 8 * emLen - emBits;
-    const mask = (0xFF00 >> excessBits) & 0xFF;
-    DB = String.fromCharCode(DB.charCodeAt(0) & ~mask) + DB.substr(1);
-
-    // DB should end with 0x01 followed by four 'A' bytes
-    const expectedSuffix = '\x01' + 'A'.repeat(4);
-    assert.ok(DB.endsWith(expectedSuffix), 'Salt segment matches deterministic PRNG output');
-  });
-
-  it('handles zero‑length salt correctly', function () {
-    const hashZero = node_forge.md.sha256.create();
-    const mgfZero = node_forge.mgf.mgf1.create(node_forge.md.sha256.create());
-
-    const pssZero = node_forge.pss.create({
-      md: hashZero,
-      mgf: mgfZero,
-      saltLength: 0
-    });
-
-    const msg = 'zero‑salt';
-    hashZero.start();
-    hashZero.update(msg);
-    const em = pssZero.encode(hashZero, 1024);
-
-    const emLen = Math.ceil((1024 - 1) / 8);
-    const hLen = hashZero.digestLength;
-    const maskLen = emLen - hLen - 1;
-    const maskedDB = em.substr(0, maskLen);
-    const H = em.substr(maskLen, hLen);
-    const dbMask = mgfZero.generate(H, maskLen);
-    let DB = '';
-    for (let i = 0; i < maskLen; ++i) {
-      DB += String.fromCharCode(maskedDB.charCodeAt(i) ^ dbMask.charCodeAt(i));
-    }
-    const emBits = 1024 - 1;
-    const excessBits = 8 * emLen - emBits;
-    const mask = (0xFF00 >> excessBits) & 0xFF;
-    DB = String.fromCharCode(DB.charCodeAt(0) & ~mask) + DB.substr(1);
-
-    // With zero‑length salt, DB should be PS || 0x01 (no extra bytes)
-    const markerPos = DB.lastIndexOf('\x01');
-    assert.notStrictEqual(markerPos, -1, '0x01 marker present');
-    assert.strictEqual(markerPos, DB.length - 1, '0x01 is the last byte of DB');
-  });
-
-  it('clears excess bits for non‑byte‑aligned modulus (1025 bits)', function () {
-    const hash = node_forge.md.sha256.create();
-    const mgfObj = node_forge.mgf.mgf1.create(node_forge.md.sha256.create());
-
-    const pssNonByte = node_forge.pss.create({
-      md: hash,
-      mgf: mgfObj,
-      saltLength: 20
-    });
-
-    const msg = 'non‑byte‑aligned';
-    hash.start();
-    hash.update(msg);
-    const em = pssNonByte.encode(hash, 1025); // 1025‑bit modulus
-
-    const emLen = Math.ceil((1025 - 1) / 8); // should be 128
-    assert.strictEqual(em.length, emLen);
-    // For a 1025‑bit modulus the number of excess bits is zero, so we only
-    // verify that the first byte is a valid byte (0‑255).
-    const firstByte = em.charCodeAt(0);
-    assert.ok(firstByte >= 0 && firstByte <= 255, 'first byte is a valid byte');
-  });
-
-  it('throws when emLen is too short for verification', function () {
-    const shortModBits = 256; // emLen = 32
-    const em = generateValidEM('msg', shortModBits);
-    // Now verify with a larger modulus, causing the length check to fail
+  it('verify should throw when the modulus is too small (inconsistent parameters)', function () {
+    const mockMd = mockDigest(20);
+    const mockMgfInst = mockMgf();
+    const pss = node_forge.pss.create({ md: mockMd, mgf: mockMgfInst, saltLength: 0 });
+    const mHash = '\x00'.repeat(20);
+    // For an 8‑bit modulus the encoded message length is 1 byte.
+    const em = '\xBC';
     assert.throws(() => {
-      pss.verify('anyHash', em, 1024);
-    }, /Inconsistent parameters to PSS signature verification/);
-  });
-
-  it('throws when trailing byte is not 0xBC', function () {
-    const em = generateValidEM('msg', 1024);
-    // Corrupt the last byte
-    const badEm = em.slice(0, -1) + String.fromCharCode(0x00);
-    assert.throws(() => {
-      pss.verify('anyHash', badEm, 1024);
-    }, /Encoded message does not end in 0xBC/);
-  });
-
-  it('throws when leftmost bits beyond keysize are non‑zero', function () {
-    const em = generateValidEM('msg', 1025); // extra bit cleared by encode
-    // Flip the most‑significant bit back to 1
-    const firstByte = em.charCodeAt(0) | 0x80;
-    const tampered = String.fromCharCode(firstByte) + em.slice(1);
-    assert.throws(() => {
-      pss.verify('anyHash', tampered, 1025);
-    }, /Bits beyond keysize not zero as expected/);
-  });
-
-  it('throws when DB contains non‑zero before the 0x01 marker', function () {
-    const em = generateValidEM('msg', 1024);
-    // Decode partially to locate DB, then corrupt a byte before the marker
-    const emLen = Math.ceil((1024 - 1) / 8);
-    const hLen = md.digestLength;
-    const maskLen = emLen - hLen - 1;
-    const maskedDB = em.substr(0, maskLen);
-    const H = em.substr(maskLen, hLen);
-    const dbMask = mgf.generate(H, maskLen);
-    let DB = '';
-    for (let i = 0; i < maskLen; ++i) {
-      DB += String.fromCharCode(maskedDB.charCodeAt(i) ^ dbMask.charCodeAt(i));
-    }
-    // Clear excess bits as verify does
-    const excessBits = 8 * emLen - (1024 - 1);
-    const mask = (0xFF00 >> excessBits) & 0xFF;
-    DB = String.fromCharCode(DB.charCodeAt(0) & ~mask) + DB.substr(1);
-
-    // Find the position of the 0x01 marker
-    const markerIdx = DB.indexOf('\x01');
-    assert.notStrictEqual(markerIdx, -1, 'Marker should exist');
-
-    // Flip a byte before the marker (if any)
-    const beforeIdx = markerIdx - 1;
-    if (beforeIdx >= 0) {
-      const corruptedByte = String.fromCharCode(DB.charCodeAt(beforeIdx) ^ 0xFF);
-      DB = DB.substr(0, beforeIdx) + corruptedByte + DB.substr(beforeIdx + 1);
-    }
-
-    // Re‑mask DB to obtain a tampered EM
-    let maskedDBTampered = '';
-    for (let i = 0; i < maskLen; ++i) {
-      maskedDBTampered += String.fromCharCode(DB.charCodeAt(i) ^ dbMask.charCodeAt(i));
-    }
-    const tamperedEm = maskedDBTampered + H + String.fromCharCode(0xbc);
-
-    assert.throws(() => {
-      pss.verify('anyHash', tamperedEm, 1024);
-    }, /Leftmost octets not zero as expected/);
-  });
-
-  it('throws when 0x01 marker is missing', function () {
-    const em = generateValidEM('msg', 1024);
-    // Re‑create DB and remove the 0x01 marker
-    const emLen = Math.ceil((1024 - 1) / 8);
-    const hLen = md.digestLength;
-    const maskLen = emLen - hLen - 1;
-    const maskedDB = em.substr(0, maskLen);
-    const H = em.substr(maskLen, hLen);
-    const dbMask = mgf.generate(H, maskLen);
-    let DB = '';
-    for (let i = 0; i < maskLen; ++i) {
-      DB += String.fromCharCode(maskedDB.charCodeAt(i) ^ dbMask.charCodeAt(i));
-    }
-    const excessBits = 8 * emLen - (1024 - 1);
-    const mask = (0xFF00 >> excessBits) & 0xFF;
-    DB = String.fromCharCode(DB.charCodeAt(0) & ~mask) + DB.substr(1);
-
-    // Remove the 0x01 byte (replace with 0x00)
-    const markerIdx = DB.indexOf('\x01');
-    assert.notStrictEqual(markerIdx, -1, 'Marker should exist');
-    DB = DB.substr(0, markerIdx) + '\x00' + DB.substr(markerIdx + 1);
-
-    // Re‑mask DB
-    let maskedDBTampered = '';
-    for (let i = 0; i < maskLen; ++i) {
-      maskedDBTampered += String.fromCharCode(DB.charCodeAt(i) ^ dbMask.charCodeAt(i));
-    }
-    const tamperedEm = maskedDBTampered + H + String.fromCharCode(0xbc);
-
-    assert.throws(() => {
-      pss.verify('anyHash', tamperedEm, 1024);
+      pss.verify(mHash, em, 8);
     }, /Inconsistent PSS signature, 0x01 marker not found/);
   });
 
-  it('returns true for a correct signature', function () {
-    const message = 'valid signature';
-    md.start();
-    md.update(message);
-    const em = pss.encode(md, keypair.privateKey.n.bitLength());
+  it('verify should throw when the encoded message does not end with 0xBC', function () {
+    const mockMd = mockDigest(20);
+    const mockMgfInst = mockMgf();
+    const pss = node_forge.pss.create({ md: mockMd, mgf: mockMgfInst, saltLength: 0 });
 
-    // Compute the raw message hash
-    const hash = node_forge.md.sha256.create();
-    hash.start();
-    hash.update(message);
-    const mHash = hash.digest().getBytes();
+    const emLen = 22; // enough for hLen=20, sLen=0, +2
+    const maskedDB = '\x00'.repeat(emLen - 20 - 1); // 1 byte for H, 1 for 0xBC
+    const H = '\x00'.repeat(20);
+    const badEm = maskedDB + H + '\x00'; // last byte NOT 0xBC
 
-    const verified = pss.verify(mHash, em, keypair.privateKey.n.bitLength());
-    assert.strictEqual(verified, true);
+    const mHash = '\x00'.repeat(20);
+    assert.throws(() => {
+      pss.verify(mHash, badEm, 177); // 177 bits → emLen = 22
+    }, /Encoded message does not end in 0xBC/);
   });
 
-  it('returns false when the message hash does not match', function () {
-    const message = 'original message';
-    md.start();
-    md.update(message);
-    const em = pss.encode(md, keypair.privateKey.n.bitLength());
+  it('verify should throw when bits beyond keysize are not zero', function () {
+    const mockMd = mockDigest(20);
+    // MGF that returns all‑zero mask – the content of the mask does not matter
+    const pss = node_forge.pss.create({ md: mockMd, mgf: mockMgf(), saltLength: 0 });
 
-    // Compute a different hash (different message)
-    const otherHash = node_forge.md.sha256.create();
-    otherHash.start();
-    otherHash.update('different message');
-    const wrongMHash = otherHash.digest().getBytes();
+    // Use a non‑multiple‑of‑8 modulus size so that there is a leading‑bit check.
+    const modulusBits = 1023; // 1 extra bit beyond the 1024‑bit boundary
+    const emLen = Math.ceil(modulusBits / 8); // still 128 bytes
 
-    const verified = pss.verify(wrongMHash, em, keypair.privateKey.n.bitLength());
-    assert.strictEqual(verified, false);
+    // Build a DB whose most‑significant bit is set (0x80) to trigger the check.
+    const db = String.fromCharCode(0x80) +
+      '\x00'.repeat(emLen - 20 - 2 - 1) + // padding zeros
+      '\x01'; // 0x01 marker
+    const H = '\x00'.repeat(20);
+    const em = db + H + String.fromCharCode(0xbc);
+
+    const mHash = '\x00'.repeat(20);
+    assert.throws(() => {
+      pss.verify(mHash, em, modulusBits);
+    }, /Bits beyond keysize not zero as expected/);
   });
 
-  it('trims oversized encoded messages before verification', function () {
-    const message = 'trim test';
-    md.start();
-    md.update(message);
-    const em = pss.encode(md, keypair.privateKey.n.bitLength());
-
-    // Prepend 5 arbitrary bytes
-    const oversized = 'XXXXX' + em;
-
-    const hash = node_forge.md.sha256.create();
-    hash.start();
-    hash.update(message);
-    const mHash = hash.digest().getBytes();
-
-    const verified = pss.verify(mHash, oversized, keypair.privateKey.n.bitLength());
-    assert.strictEqual(verified, true);
-  });
-
-  it('accepts a custom PRNG object and stores it', function () {
-    const hash = node_forge.md.sha256.create();
-    const mgfObj = node_forge.mgf.mgf1.create(node_forge.md.sha256.create());
-
-    const pssCustom = node_forge.pss.create({
-      md: hash,
-      mgf: mgfObj,
-      saltLength: 4,
-      prng: FixedPrng
+  it('verify should throw when left‑most padding octets are not zero', function () {
+    // Custom MGF that returns a mask with the first byte = 0x01, rest zero.
+    const customMgf = mockMgf((seed, len) => {
+      return String.fromCharCode(0x01) + '\x00'.repeat(len - 1);
     });
-    assert.ok(pssCustom);
-    // Encode and ensure no exception (the deterministic PRNG is used internally)
-    hash.start();
-    hash.update('test');
-    const em = pssCustom.encode(hash, 1024);
-    assert.strictEqual(typeof em, 'string');
+
+    const mockMd = mockDigest(20);
+    const pss = node_forge.pss.create({ md: mockMd, mgf: customMgf, saltLength: 0 });
+
+    const emLen = 128;
+    // Construct a maskedDB such that after XOR with the mask we obtain a DB
+    // whose first padding byte is non‑zero (0x03) and later contains the 0x01 marker.
+    const maskedDB = String.fromCharCode(0x02) + // will become 0x03 after XOR with 0x01
+                     '\x00'.repeat(emLen - 20 - 2 - 1) + // correct padding length
+                     '\x01'; // the required 0x01 marker at the end of DB
+    const H = '\x00'.repeat(20);
+    const em = maskedDB + H + String.fromCharCode(0xbc);
+
+    const mHash = '\x00'.repeat(20);
+    assert.throws(() => {
+      pss.verify(mHash, em, 1024);
+    }, /Leftmost octets not zero as expected/);
+  });
+
+  it('verify should throw when the 0x01 marker is missing', function () {
+    const mockMd = mockDigest(20);
+    const pss = node_forge.pss.create({ md: mockMd, mgf: mockMgf(), saltLength: 0 });
+
+    const emLen = 128;
+    const maskedDB = '\x00'.repeat(emLen - 20 - 1); // all zero maskedDB
+    const H = '\x00'.repeat(20);
+    const em = maskedDB + H + String.fromCharCode(0xbc); // DB will be all zeros → no 0x01
+
+    const mHash = '\x00'.repeat(20);
+    assert.throws(() => {
+      pss.verify(mHash, em, 1024);
+    }, /Inconsistent PSS signature, 0x01 marker not found/);
   });
 });

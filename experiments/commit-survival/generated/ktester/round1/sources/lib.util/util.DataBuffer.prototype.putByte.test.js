@@ -4,259 +4,112 @@ const node_forge = require('node-forge');
 describe('util.DataBuffer.prototype.putByte', function () {
   let buffer;
 
-  // Runs once before the whole suite
   before(function () {
-    // No global setup required
+    // No global setup needed for node-forge.
   });
 
-  // Runs before each test – create a fresh DataBuffer instance
   beforeEach(function () {
+    // Create a fresh DataBuffer for every test.
     buffer = new node_forge.util.DataBuffer();
   });
 
-  // Runs after each test – clear the buffer (good practice, though not strictly needed)
   afterEach(function () {
+    // Ensure the buffer is cleared so that no lingering state affects other tests.
     if (buffer && typeof buffer.clear === 'function') {
       buffer.clear();
     }
     buffer = null;
   });
 
-  // Runs once after the whole suite
-  after(function () {
-    // No global teardown required
+  it('should return the same buffer instance (chainable)', function () {
+    const ret = buffer.putByte(0xAA);
+    assert.strictEqual(ret, buffer, 'putByte should return the buffer itself');
   });
 
-  it('should put a single byte and return the buffer (chainable)', function () {
-    const ret = buffer.putByte(0x41); // ASCII 'A'
-    assert.strictEqual(ret, buffer, 'putByte should return the same buffer instance');
-    assert.strictEqual(buffer.length(), 1, 'buffer length should be 1 after one putByte');
-    assert.strictEqual(buffer.getByte(), 0x41, 'getByte should return the byte that was put');
+  it('should correctly store a single byte and update length', function () {
+    const byteVal = 0xAB; // 171 decimal
+    buffer.putByte(byteVal);
+    assert.strictEqual(buffer.length(), 1, 'buffer length should be 1 after one byte');
+    const read = buffer.getByte();
+    // getByte returns a signed byte; mask to compare as unsigned.
+    assert.strictEqual(read & 0xFF, byteVal, 'retrieved byte should match the stored value');
+    // After reading, length should be 0 because the read pointer moved.
+    assert.strictEqual(buffer.length(), 0, 'buffer length should be 0 after reading the byte');
   });
 
-  it('should correctly store multiple bytes via chaining', function () {
-    buffer.putByte(0x01).putByte(0xFF).putByte(0x7F);
-    assert.strictEqual(buffer.length(), 3, 'buffer length should reflect three bytes');
-    // Verify each byte using at()
-    assert.strictEqual(buffer.at(0), 0x01, 'first byte should be 0x01');
-    assert.strictEqual(buffer.at(1), 0xFF, 'second byte should be 0xFF');
-    assert.strictEqual(buffer.at(2), 0x7F, 'third byte should be 0x7F');
-    // Verify last() returns the last byte
-    assert.strictEqual(buffer.last(), 0x7F, 'last() should return the last byte');
+  it('should correctly represent stored bytes as hex', function () {
+    buffer.putByte(0x0F).putByte(0xA0);
+    // toHex may include trailing zeros; we only care about the prefix that represents the data we added.
+    const hex = buffer.toHex();
+    assert.ok(hex.startsWith('0fa0'), 'hex representation should start with the stored bytes');
   });
 
-  it('should handle byte values outside 0‑255 by truncating to 8 bits', function () {
-    // 0x1FF = 511 -> lower 8 bits = 0xFF
-    buffer.putByte(0x1FF);
-    assert.strictEqual(buffer.length(), 1, 'length should be 1 after putting one out‑of‑range byte');
-    // Use at() (returns unsigned) instead of getByte() which may return signed.
-    assert.strictEqual(buffer.at(0), 0xFF, 'value should be truncated to 0xFF');
-  });
-
-  it('should correctly report length after mixed putByte and other put methods', function () {
-    buffer.putByte(0x10);
-    buffer.putInt16(0xABCD); // adds two more bytes
-    buffer.putByte(0x20);
-    assert.strictEqual(buffer.length(), 4, 'total length should be 4 bytes');
-    // Verify the exact byte sequence
-    const expected = [0x10, 0xAB, 0xCD, 0x20];
-    for (let i = 0; i < expected.length; ++i) {
-      assert.strictEqual(buffer.at(i), expected[i], `byte at index ${i} should match`);
-    }
-  });
-
-  it('should not interfere with the read pointer when using at() and last()', function () {
-    buffer.putByte(0x55);
-    buffer.putByte(0xAA);
-    // read pointer should still be at 0
-    assert.strictEqual(buffer.read, 0, 'read pointer should remain at 0');
-    // at() and last() must not move the read pointer
-    assert.strictEqual(buffer.at(0), 0x55);
-    assert.strictEqual(buffer.at(1), 0xAA);
-    assert.strictEqual(buffer.last(), 0xAA);
-    assert.strictEqual(buffer.read, 0, 'read pointer should still be unchanged');
-  });
-
-  it('basic functionality', function () {
-    const cases = [
-      {
-        description: 'Put a single byte with value 0 into a fresh buffer.',
-        input: [{ parameter: 'b', value: 0 }],
-        expected: {
-          hex: '00',
-          length: 1,
-          returnSameInstance: true,
-          description:
-            'Put a single byte with value 0 into a freshly‑created DataBuffer. The buffer should contain one byte (0x00), length should be 1 and the method should return the same buffer instance for chaining.'
-        }
-      },
-      {
-        description: 'Put a single byte with the maximum unsigned value.',
-        input: [{ parameter: 'b', value: 255 }],
-        expected: {
-          hex: 'ff',
-          length: 1,
-          returnSameInstance: true,
-          description:
-            'Put a single byte with value 255 (0xFF) into a new DataBuffer. The resulting hex representation must be "ff" and length 1.'
-        }
-      },
-      {
-        description: 'Chain two putByte calls to verify fluent interface.',
-        input: [
-          { parameter: 'b', value: 0x12 },
-          { parameter: 'b', value: 0x34 }
-        ],
-        expected: {
-          hex: '1234',
-          length: 2,
-          returnSameInstance: true,
-          description:
-            'Chain two putByte calls (0x12 then 0x34). The buffer should contain the bytes in order, yielding hex "1234" and length 2. The method must still return the original buffer instance after each call.'
-        }
-      },
-      {
-        description:
-          'Verify that putByte triggers accommodation and growth when the underlying buffer is full.',
-        input: [{ parameter: 'b', value: 0xcc }],
-        // The buffer starts with two pre‑filled bytes (0xAA,0xBB) and writeOffset 2.
-        // After putByte(0xCC) we expect three bytes: aabbcc.
-        expected: {
-          hex: 'aabbcc',
-          length: 3,
-          returnSameInstance: true,
-          description:
-            'Start with a DataBuffer that already has a 2‑byte backing ArrayBuffer (0xAA, 0xBB) and write offset set to 2. After putByte(0xCC) the buffer should automatically grow and contain the three bytes "aabbcc".'
-        },
-        // custom setup flag for this case
-        prefill: {
-          bytes: new Uint8Array([0xaa, 0xbb]),
-          writeOffset: 2
-        }
-      },
-      {
-        description: 'Test handling of a negative byte value (mod‑256 behavior).',
-        input: [{ parameter: 'b', value: -1 }],
-        expected: {
-          hex: 'ff',
-          length: 1,
-          returnSameInstance: true,
-          description:
-            'Pass a negative value (-1). DataView.setUint8 stores the value modulo 256, so the byte stored should be 0xFF. The buffer length should be 1 and the method should return the same instance.'
-        }
-      }
-    ];
-
-    cases.forEach((tc) => {
-      // --------------------------------------------------------------------
-      // Prepare a fresh buffer for each case.
-      // --------------------------------------------------------------------
-      if (tc.prefill) {
-        // Initialise with a pre‑filled Uint8Array and a custom write offset.
-        buffer = new node_forge.util.DataBuffer(
-          tc.prefill.bytes,
-          { writeOffset: tc.prefill.writeOffset }
-        );
-      } else {
-        buffer = new node_forge.util.DataBuffer();
-      }
-
-      let returnValue; // capture the first return value for chainability test
-
-      // Execute the series of putByte calls.
-      tc.input.forEach((param, idx) => {
-        const ret = buffer.putByte(param.value);
-        if (idx === 0) {
-          returnValue = ret;
-        }
-        // Every call must return the same instance (fluent API).
-        assert.strictEqual(
-          ret,
-          buffer,
-          `${tc.description} – putByte should be chainable (call #${idx + 1})`
-        );
-      });
-
-      // --------------------------------------------------------------------
-      // Assertions on final state.
-      // --------------------------------------------------------------------
-      assert.strictEqual(
-        buffer.length(),
-        tc.expected.length,
-        `${tc.description} – expected length ${tc.expected.length}`
-      );
-
-      // node-forge's toHex may include the whole underlying buffer; limit it to written bytes.
-      const actualHex = buffer.toHex().substring(0, buffer.length() * 2);
-      assert.strictEqual(
-        actualHex,
-        tc.expected.hex,
-        `${tc.description} – expected hex "${tc.expected.hex}"`
-      );
-
-      if (tc.expected.returnSameInstance) {
-        assert.strictEqual(
-          returnValue,
-          buffer,
-          `${tc.description} – putByte should return the same buffer instance`
-        );
-      }
+  it('should allow chaining multiple putByte calls', function () {
+    const values = [0x01, 0x02, 0xFF];
+    values.forEach(v => buffer.putByte(v));
+    assert.strictEqual(buffer.length(), values.length, 'buffer length should match number of bytes added');
+    // Verify each byte via getByte sequentially.
+    values.forEach(expected => {
+      const actual = buffer.getByte();
+      // getByte returns signed; mask to unsigned for comparison.
+      assert.strictEqual(actual & 0xFF, expected, `expected byte ${expected} but got ${actual}`);
     });
+    // After reading all bytes, buffer should be empty.
+    assert.strictEqual(buffer.isEmpty(), true, 'buffer should be empty after reading all bytes');
   });
 
-  it('exception handling', function () {
-    const cases = [
-      {
-        description:
-          'Corrupt the internal `data` property by setting it to `null` before calling `putByte`.',
-        input: [{ parameter: 'b', value: 0 }],
-        expectedError:
-          /TypeError/,
-        setup: (buf) => {
-          buf.data = null; // corrupt internal DataView
-        }
-      },
-      {
-        description:
-          'Pass a Symbol as the byte value – DataView.setUint8 requires a number.',
-        input: [{ parameter: 'b', value: Symbol('test') }],
-        expectedError:
-          /TypeError.*Cannot convert a Symbol value to a number/
-      },
-      {
-        description:
-          'Monkey‑patch `accommodate` to throw a custom error before calling `putByte`.',
-        input: [{ parameter: 'b', value: 123 }],
-        expectedError:
-          /Error: custom accommodate failure/,
-        setup: (buf) => {
-          buf.accommodate = function () {
-            throw new Error('custom accommodate failure');
-          };
-        }
-      }
-    ];
+  it('should handle the edge values 0 and 255 correctly', function () {
+    buffer.putByte(0).putByte(255);
+    const first = buffer.getByte();   // signed 0
+    const second = buffer.getByte();  // signed -1
+    assert.strictEqual(first & 0xFF, 0, 'first byte should be 0');
+    assert.strictEqual(second & 0xFF, 255, 'second byte should be 255');
+  });
 
-    cases.forEach((tc) => {
-      // Fresh buffer for each case.
-      const buf = new node_forge.util.DataBuffer();
+  it('should increment the write pointer and grow when needed', function () {
+    // Start with a 2‑byte backing buffer but set writeOffset to 0 so it can grow.
+    const initialBacking = new Uint8Array(2);
+    const buf = new node_forge.util.DataBuffer(initialBacking, { writeOffset: 0 });
+    // Verify initial state.
+    assert.strictEqual(buf.write, 0, 'initial write pointer should be 0');
+    // Put three bytes; this forces the buffer to grow beyond the original 2 bytes.
+    buf.putByte(1).putByte(2).putByte(3);
+    // After three puts, write pointer must be 3.
+    assert.strictEqual(buf.write, 3, 'write pointer should be 3 after three puts');
+    // Verify stored bytes.
+    assert.strictEqual(buf.getByte(), 1);
+    assert.strictEqual(buf.getByte(), 2);
+    assert.strictEqual(buf.getByte(), 3);
+  });
 
-      // Apply optional custom setup (corrupt data, monkey‑patch, …).
-      if (typeof tc.setup === 'function') {
-        tc.setup(buf);
-      }
+  it('should correctly update write pointer for a single byte (basic case)', function () {
+    buffer.putByte(65); // ASCII 'A'
+    // The write offset starts at 0 and should be 1 after one byte.
+    assert.strictEqual(buffer.write, 1, 'write pointer should be 1 after putting one byte');
+    // getByte should return the same value.
+    const val = buffer.getByte();
+    assert.strictEqual(val, 65, 'getByte should return the stored value 65');
+  });
 
-      // The call that is expected to throw.
-      const call = () => {
-        // The test JSON supplies a single parameter array; we use the first.
-        buf.putByte(tc.input[0].value);
-      };
+  it('should coerce out‑of‑range values by masking to a byte', function () {
+    const buf1 = new node_forge.util.DataBuffer();
+    buf1.putByte(256); // 256 -> 0 after masking
+    assert.strictEqual(buf1.getByte() & 0xFF, 0, '256 should be masked to 0');
 
-      assert.throws(
-        call,
-        tc.expectedError,
-        `${tc.description} – should throw the expected error`
-      );
-    });
+    const buf2 = new node_forge.util.DataBuffer();
+    buf2.putByte(-1); // -1 -> 255 after masking (signed byte -1)
+    assert.strictEqual(buf2.getByte() & 0xFF, 255, '-1 should be masked to 255');
+  });
+
+  it('should coerce non‑integer numbers and null to a valid byte', function () {
+    // Floating‑point number: fractional part should be discarded.
+    const bufFloat = new node_forge.util.DataBuffer();
+    bufFloat.putByte(12.7);
+    assert.strictEqual(bufFloat.getByte() & 0xFF, 12, '12.7 should be stored as 12');
+
+    // null coerces to 0.
+    const bufNull = new node_forge.util.DataBuffer();
+    bufNull.putByte(null);
+    assert.strictEqual(bufNull.getByte() & 0xFF, 0, 'null should be stored as 0');
   });
 });

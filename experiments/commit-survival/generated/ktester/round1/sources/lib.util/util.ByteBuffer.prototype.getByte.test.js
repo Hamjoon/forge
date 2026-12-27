@@ -2,91 +2,69 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.ByteBuffer.prototype.getByte', function () {
-  let bufString;
-  let bufArray;
+  let buffer;
 
-  // Runs once before all tests
+  // Runs once before all tests in this block
   before(function () {
-    // No global setup required
+    // No global setup needed for this suite
   });
 
   // Runs before each test case
   beforeEach(function () {
-    // Buffer created from a plain string (binary encoded)
-    bufString = new node_forge.util.ByteBuffer('abc'); // 'a' = 97, 'b' = 98, 'c' = 99
-
-    // Buffer created from an ArrayBuffer / Uint8Array
-    const uint8 = new Uint8Array([1, 2, 3, 255]);
-    bufArray = new node_forge.util.ByteBuffer(uint8);
+    // Initialise a fresh ByteBuffer with known content.
+    // The string 'ABC' corresponds to bytes [65, 66, 67].
+    buffer = new node_forge.util.ByteBuffer('ABC');
   });
 
   // Runs after each test case
   afterEach(function () {
-    // Explicitly clear buffers to avoid side‑effects (not strictly needed)
-    if (bufString && typeof bufString.clear === 'function') {
-      bufString.clear();
+    // Explicitly clear the buffer to ensure no side‑effects.
+    if (buffer && typeof buffer.clear === 'function') {
+      buffer.clear();
     }
-    if (bufArray && typeof bufArray.clear === 'function') {
-      bufArray.clear();
-    }
+    buffer = null;
   });
 
-  // Runs once after all tests
+  // Runs once after all tests in this block
   after(function () {
-    // No global teardown required
+    // No teardown required.
   });
 
-  it('should return bytes sequentially from a string buffer and advance the read pointer', function () {
+  it('should return the correct byte value and advance the read pointer', function () {
     // First byte
-    assert.strictEqual(bufString.getByte(), 97); // 'a'
-    assert.strictEqual(bufString.read, 1);
-
+    const b1 = buffer.getByte();
+    assert.strictEqual(b1, 65, 'First byte should be 65 (\'A\')');
     // Second byte
-    assert.strictEqual(bufString.getByte(), 98); // 'b'
-    assert.strictEqual(bufString.read, 2);
-
+    const b2 = buffer.getByte();
+    assert.strictEqual(b2, 66, 'Second byte should be 66 (\'B\')');
     // Third byte
-    assert.strictEqual(bufString.getByte(), 99); // 'c'
-    assert.strictEqual(bufString.read, 3);
+    const b3 = buffer.getByte();
+    assert.strictEqual(b3, 67, 'Third byte should be 67 (\'C\')');
+    // After reading all bytes, the internal read pointer should be at the end
+    assert.strictEqual(buffer.read, 3, 'Read pointer should be at position 3');
   });
 
-  it('should return NaN when reading past the end of a string buffer', function () {
+  it('should return NaN when reading beyond the buffer length', function () {
     // Exhaust the buffer
-    bufString.getByte(); // 97
-    bufString.getByte(); // 98
-    bufString.getByte(); // 99
-
-    // Now out of range
-    const outOfRange = bufString.getByte();
-    assert.ok(Number.isNaN(outOfRange), 'Expected NaN when reading past end of buffer');
-    // Read pointer should have been incremented even though value is NaN
-    assert.strictEqual(bufString.read, 4);
+    buffer.getByte(); // 65
+    buffer.getByte(); // 66
+    buffer.getByte(); // 67
+    // Now the buffer is empty; reading again should give NaN
+    const beyond = buffer.getByte();
+    assert.ok(Number.isNaN(beyond), 'Reading past the end should return NaN');
   });
 
-  it('should correctly read bytes from an ArrayBuffer/Uint8Array source', function () {
-    // Expected sequence: 1, 2, 3, 255
-    assert.strictEqual(bufArray.getByte(), 1);
-    assert.strictEqual(bufArray.read, 1);
-
-    assert.strictEqual(bufArray.getByte(), 2);
-    assert.strictEqual(bufArray.read, 2);
-
-    assert.strictEqual(bufArray.getByte(), 3);
-    assert.strictEqual(bufArray.read, 3);
-
-    assert.strictEqual(bufArray.getByte(), 255);
-    assert.strictEqual(bufArray.read, 4);
-  });
-
-  it('should return NaN when reading past the end of an ArrayBuffer/Uint8Array buffer', function () {
-    // Exhaust the buffer
-    bufArray.getByte(); // 1
-    bufArray.getByte(); // 2
-    bufArray.getByte(); // 3
-    bufArray.getByte(); // 255
-
-    const outOfRange = bufArray.getByte();
-    assert.ok(Number.isNaN(outOfRange), 'Expected NaN when reading past end of buffer');
-    assert.strictEqual(bufArray.read, 5);
+  it('should affect length() correctly as bytes are consumed', function () {
+    // Initial length should be 3
+    assert.strictEqual(buffer.length(), 3, 'Initial length should be 3');
+    // Consume one byte
+    buffer.getByte();
+    assert.strictEqual(buffer.length(), 2, 'Length after one read should be 2');
+    // Consume another byte
+    buffer.getByte();
+    assert.strictEqual(buffer.length(), 1, 'Length after two reads should be 1');
+    // Consume the last byte
+    buffer.getByte();
+    assert.strictEqual(buffer.length(), 0, 'Length after all reads should be 0');
   });
 });

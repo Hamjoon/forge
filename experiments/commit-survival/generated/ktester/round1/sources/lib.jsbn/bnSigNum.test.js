@@ -1,23 +1,78 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-// Exported constructor from the package
-const BigInteger = node_forge.jsbn.BigInteger;
-
 describe('jsbn.BigInteger.prototype.signum', function () {
-  it('should return 0 for a zero value', function () {
-    const bi = new BigInteger('0');
-    assert.strictEqual(bi.signum(), 0);
+  let positive, negative, zero;
+
+  // Runs once before all tests in this block
+  before(function () {
+    // No global setup required for this suite
   });
 
-  it('should return 1 for a positive value', function () {
-    const bi = new BigInteger('123456789');
-    assert.strictEqual(bi.signum(), 1);
+  // Runs before each test – create fresh BigInteger instances
+  beforeEach(function () {
+    // Positive number
+    positive = new node_forge.jsbn.BigInteger('123', 10);
+    // Negative number
+    negative = new node_forge.jsbn.BigInteger('-456', 10);
+    // Zero – use string form to avoid the rng‑dependent numeric constructor
+    zero = new node_forge.jsbn.BigInteger('0', 10);
   });
 
-  it('should return -1 for a negative value', function () {
-    const positive = new BigInteger('123456789');
-    const negative = positive.negate(); // create a negative BigInteger
-    assert.strictEqual(negative.signum(), -1);
+  // Runs after each test – clean up references
+  afterEach(function () {
+    positive = null;
+    negative = null;
+    zero = null;
+  });
+
+  // Runs once after all tests in this block
+  after(function () {
+    // No global teardown required for this suite
+  });
+
+  it('should return 1 for positive numbers', function () {
+    const result = positive.signum(); // invoke the method under test
+    assert.strictEqual(result, 1, 'signum of a positive integer should be 1');
+  });
+
+  it('should return -1 for negative numbers', function () {
+    const result = negative.signum();
+    assert.strictEqual(result, -1, 'signum of a negative integer should be -1');
+  });
+
+  it('should return 0 for zero', function () {
+    const result = zero.signum();
+    assert.strictEqual(result, 0, 'signum of zero should be 0');
+  });
+
+  it('should return the correct signum for positive, negative and zero values', function () {
+    const cases = [
+      {
+        // Positive integer
+        create: () => new node_forge.jsbn.BigInteger('123', 10),
+        expected: 1,
+        description: 'Positive integer should return signum 1'
+      },
+      {
+        // Negative integer
+        create: () => new node_forge.jsbn.BigInteger('-456', 10),
+        expected: -1,
+        description: 'Negative integer should return signum -1'
+      },
+      {
+        // Zero
+        create: () => new node_forge.jsbn.BigInteger('0', 10),
+        expected: 0,
+        description: 'Zero should return signum 0'
+      }
+    ];
+
+    // Execute each case independently
+    cases.forEach(({ create, expected, description }) => {
+      const bi = create();          // fresh instance for the case
+      const result = bi.signum();   // invoke the focal method
+      assert.strictEqual(result, expected, description);
+    });
   });
 });

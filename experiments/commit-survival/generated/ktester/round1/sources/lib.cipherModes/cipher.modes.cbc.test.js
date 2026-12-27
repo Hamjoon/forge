@@ -1,490 +1,432 @@
+/* eslint-env mocha */
 const assert = require('assert');
-const node_forge = require('node-forge');
+const forge = require('node-forge');
+
+const blockSize = 16; // 128‑bit block
+
+// Helper: XOR two forge buffers
+function xorBuffers(buf1, buf2) {
+  const result = forge.util.createBuffer();
+  const len = Math.min(buf1.length(), buf2.length());
+  for (let i = 0; i < len; ++i) {
+    result.putByte(buf1.at(i) ^ buf2.at(i));
+  }
+  return result;
+}
+
+// Helper: create a forge buffer from a hex string
+function hexBuf(hex) {
+  return forge.util.createBuffer(forge.util.hexToBytes(hex));
+}
+
+// Identity cipher – returns the block unchanged (as a binary string)
+function identityCipher() {
+  return {
+    encrypt: block => (typeof block === 'string' ? block : block.getBytes()),
+    decrypt: block => (typeof block === 'string' ? block : block.getBytes())
+  };
+}
+
+// “+1” cipher – each byte is incremented (mod 256) on encrypt,
+// decremented on decrypt. Accepts either a binary string or a ByteBuffer.
+function plusOneCipher() {
+  const transform = (block, delta) => {
+    const bytes = typeof block === 'string' ? block : block.getBytes();
+    let out = '';
+    for (let i = 0; i < bytes.length; ++i) {
+      out += String.fromCharCode((bytes.charCodeAt(i) + delta) & 0xff);
+    }
+    return out;
+  };
+  return {
+    encrypt: block => transform(block, 1),   // +1
+    decrypt: block => transform(block, -1)   // -1
+  };
+}
+
+// Fixed IV (16 zero bytes) – factory to get a fresh buffer each time
+function zeroIv() {
+  const buf = forge.util.createBuffer();
+  for (let i = 0; i < blockSize; ++i) {
+    buf.putByte(0x00);
+  }
+  return buf; // fresh ByteBuffer
+}
 
 describe('cipher.modes.cbc', function () {
-  // dummy block cipher that simply copies the input block to the output block
-  const dummyCipher = {
-    encrypt(inBlock, outBlock) {
-      for (let i = 0; i < inBlock.length; ++i) {
-        outBlock[i] = inBlock[i];
-      }
-    },
-    decrypt(inBlock, outBlock) {
-      for (let i = 0; i < inBlock.length; ++i) {
-        outBlock[i] = inBlock[i];
-      }
-    }
-  };
-
-  let cbcMode;          // instance of the CBC mode under test
-  let ivBuffer;        // initialization vector as a forge buffer
-  let plainBuffer;     // plaintext input buffer
-  let outputBuffer;    // buffer that will receive encrypted/decrypted data
-  const blockSize = 16; // 128‑bit block size
-
-  // Helper: create a forge buffer filled with sequential byte values starting at `start`
-  function makeSequentialBuffer(start) {
-    const buf = node_forge.util.createBuffer();
-    for (let i = 0; i < blockSize; ++i) {
-      buf.putByte((start + i) & 0xFF);
-    }
-    return buf;
-  }
-
-  // Helper: XOR two forge buffers (same length) and return a new buffer.
-  // Missing bytes (when a buffer is shorter) are treated as 0.
-  function xorBuffers(bufA, bufB) {
-    const result = node_forge.util.createBuffer();
-    for (let i = 0; i < blockSize; ++i) {
-      const a = i < bufA.length() ? bufA.at(i) : 0;
-      const b = i < bufB.length() ? bufB.at(i) : 0;
-      result.putByte(a ^ b);
-    }
-    return result;
-  }
-
-  // Helper: create a forge buffer from an array of byte values
-  function bufferFromBytes(arr) {
-    const buf = node_forge.util.createBuffer();
-    for (let i = 0; i < arr.length; ++i) {
-      buf.putByte(arr[i]);
-    }
-    return buf;
-  }
+  let plainBuffer;
+  let cipherBuffer;
+  let outputBuffer;
 
   before(function () {
-    // Create a deterministic IV and plaintext that will be reused across tests
-    ivBuffer = makeSequentialBuffer(0x00);      // 0x00,0x01,…,0x0F
-    plainBuffer = makeSequentialBuffer(0x10);   // 0x10,0x11,…,0x1F
+    // example plaintext (two blocks = 32 bytes)
+    const sample = Buffer.from(
+      '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff',
+      'hex'
+    );
+    // Convert Node Buffer to a forge ByteBuffer (binary string)
+    plainBuffer = forge.util.createBuffer(sample.toString('binary'), 'binary');
   });
 
   beforeEach(function () {
-    // fresh mode instance for each test
-    cbcMode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
+    cipherBuffer = forge.util.createBuffer();
+    outputBuffer = forge.util.createBuffer();
+  });
+
+  it('should encrypt data using CBC mode (identity cipher)', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
       blockSize: blockSize
     });
-    outputBuffer = node_forge.util.createBuffer();
-    // start the mode with the IV (pass as raw bytes string)
-    cbcMode.start({ iv: ivBuffer.bytes() });
+
+    cbc.start({ iv: zeroIv() });
+
+    // Preserve a copy of the plaintext for expectation before it is consumed
+    const expected = xorBuffers(forge.util.createBuffer(plainBuffer.bytes()), zeroIv());
+
+    // encrypt whole plaintext in one go
+    cbc.encrypt(plainBuffer, cipherBuffer, true);
+
+    assert.strictEqual(
+      cipherBuffer.bytes(),
+      expected.bytes(),
+      'Ciphertext does not match expected CBC output'
+    );
   });
 
-  afterEach(function () {
-    cbcMode = null;
-    outputBuffer = null;
-  });
-
-  it('should encrypt a single block correctly (XOR with IV)', function () {
-    // encrypt the plaintext (finish = true)
-    const inBuf = node_forge.util.createBuffer(plainBuffer.bytes()); // clone
-    cbcMode.encrypt(inBuf, outputBuffer, true);
-
-    // Expected ciphertext = IV XOR plaintext (dummy cipher copies the XORed block)
-    const expected = xorBuffers(ivBuffer, plainBuffer);
-    assert.strictEqual(outputBuffer.length(), blockSize);
-    assert.deepStrictEqual(outputBuffer.bytes(), expected.bytes());
-  });
-
-  it('should decrypt a single block correctly (XOR with previous ciphertext)', function () {
-    // First encrypt to obtain a ciphertext block
-    const cipherBuf = node_forge.util.createBuffer();
-    const inBuf = node_forge.util.createBuffer(plainBuffer.bytes());
-    cbcMode.encrypt(inBuf, cipherBuf, true);
-
-    // Now create a fresh CBC instance for decryption and start with the same IV
-    const cbcDecrypt = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
+  it('should decrypt data using CBC mode (identity cipher)', function () {
+    // First encrypt to obtain a ciphertext we can later decrypt
+    const encryptor = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
       blockSize: blockSize
     });
-    cbcDecrypt.start({ iv: ivBuffer.bytes() });
+    encryptor.start({ iv: zeroIv() });
+    encryptor.encrypt(plainBuffer, cipherBuffer, true); // cipherBuffer now holds ciphertext
 
-    // Decrypt the ciphertext (finish = true)
-    const decryptedBuf = node_forge.util.createBuffer();
-    cbcDecrypt.decrypt(node_forge.util.createBuffer(cipherBuf.bytes()), decryptedBuf, true);
+    // Now decrypt
+    const decryptor = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize: blockSize
+    });
+    decryptor.start({ iv: zeroIv() });
+    decryptor.decrypt(cipherBuffer, outputBuffer, true);
 
-    // Expected plaintext = ciphertext XOR IV (because dummy cipher just copies)
-    const expectedPlain = xorBuffers(ivBuffer, cipherBuf);
-    assert.strictEqual(decryptedBuf.length(), blockSize);
-    assert.deepStrictEqual(decryptedBuf.bytes(), expectedPlain.bytes());
+    // Expected plaintext = ciphertext XOR IV (IV is zero → plaintext == ciphertext)
+    const expectedPlain = xorBuffers(forge.util.createBuffer(cipherBuffer.bytes()), zeroIv());
+    assert.strictEqual(
+      outputBuffer.bytes(),
+      expectedPlain.bytes(),
+      'Decrypted plaintext does not match original plaintext'
+    );
   });
 
-  it('should throw an error when start is called with a null IV and no previous block', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
+  it('should throw when IV is null on first start', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
       blockSize: blockSize
     });
     assert.throws(() => {
-      mode.start({ iv: null });
+      cbc.start({ iv: null });
     }, /Invalid IV parameter/);
   });
 
-  it('should reuse the previous block when IV is null after a successful encrypt', function () {
-    // First encrypt a block (this sets the internal _prev to the ciphertext)
-    const inBuf = node_forge.util.createBuffer(plainBuffer.bytes());
-    cbcMode.encrypt(inBuf, outputBuffer, true);
-
-    // Create a new CBC instance, start with the same IV, encrypt once,
-    // then start again with iv: null – it should reuse the last ciphertext.
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
+  it('should reuse previous block when IV is null after a successful start', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
       blockSize: blockSize
     });
-    mode.start({ iv: ivBuffer.bytes() });
-    const out1 = node_forge.util.createBuffer();
-    mode.encrypt(node_forge.util.createBuffer(plainBuffer.bytes()), out1, true); // first block
 
-    // Now start with null IV – should reuse the previous ciphertext (out1)
-    mode.start({ iv: null });
-    const out2 = node_forge.util.createBuffer();
-    mode.encrypt(node_forge.util.createBuffer(plainBuffer.bytes()), out2, true);
+    // First start with a real IV
+    cbc.start({ iv: zeroIv() });
 
-    // Verify that the second encryption used the ciphertext from the first encryption
-    const expectedSecond = xorBuffers(out1, plainBuffer);
-    assert.deepStrictEqual(out2.bytes(), expectedSecond.bytes());
+    // Encrypt one block to set the internal _prev value
+    const oneBlock = forge.util.createBuffer();
+    oneBlock.putBytes('00112233445566778899aabbccddeeff', 'binary');
+    cbc.encrypt(oneBlock, cipherBuffer, true);
+
+    // Capture the previous block (as binary string)
+    const prevPrev = cbc._prev.slice(0);
+
+    // Start again with iv: null – it should reuse the previous block
+    cbc.start({ iv: null });
+
+    // Encrypt another block; the XOR will be performed with the saved previous block
+    const secondBlock = forge.util.createBuffer();
+    secondBlock.putBytes('ffeeddccbbaa99887766554433221100', 'binary');
+    cipherBuffer.clear();
+    cbc.encrypt(secondBlock, cipherBuffer, true);
+
+    // Expected ciphertext = secondBlock XOR prevPrev (identity cipher copies XORed block)
+    const expected = xorBuffers(
+      secondBlock,
+      forge.util.createBuffer(prevPrev)
+    );
+    assert.strictEqual(
+      cipherBuffer.bytes(),
+      expected.bytes(),
+      'Ciphertext with reused IV does not match expected value'
+    );
   });
 
-  it('accepts a valid IV supplied as a 16‑byte array', function () {
-    const ivArray = [];
-    for (let i = 0; i < blockSize; ++i) ivArray.push(i);
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('should initialise with a valid 16‑byte IV supplied as an integer array', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    mode.start({ iv: ivArray });
-
-    // expected integer array (big‑endian)
-    const buf = bufferFromBytes(ivArray);
-    const expected = [
-      buf.getInt32(),
-      buf.getInt32(),
-      buf.getInt32(),
-      buf.getInt32()
-    ];
-    assert.deepStrictEqual(mode._iv, expected);
-    assert.deepStrictEqual(mode._prev, expected);
-  });
-
-  it('accepts a valid IV supplied as a string', function () {
-    const ivStr = '\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f';
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+    // integer array → 4 ints = 16 bytes (big‑endian)
+    const ivArray = [0, 0, 0, 0];
+    // Convert the integer array to a 16‑byte buffer (big‑endian)
+    const ivBuf = forge.util.createBuffer();
+    ivArray.forEach(v => {
+      // write each 32‑bit int as 4 bytes big‑endian
+      ivBuf.putByte((v >>> 24) & 0xff);
+      ivBuf.putByte((v >>> 16) & 0xff);
+      ivBuf.putByte((v >>> 8) & 0xff);
+      ivBuf.putByte(v & 0xff);
     });
-    mode.start({ iv: ivStr });
-
-    const buf = node_forge.util.createBuffer(ivStr);
-    const expected = [
-      buf.getInt32(),
-      buf.getInt32(),
-      buf.getInt32(),
-      buf.getInt32()
-    ];
-    assert.deepStrictEqual(mode._iv, expected);
-    assert.deepStrictEqual(mode._prev, expected);
+    assert.doesNotThrow(() => cbc.start({ iv: ivBuf }));
   });
 
-  it('throws when iv is null and no previous block exists', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('should throw when iv === null and no previous block exists', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    assert.throws(() => mode.start({ iv: null }), /Invalid IV parameter/);
+    assert.throws(() => cbc.start({ iv: null }), /Invalid IV parameter/);
   });
 
-  it('throws when iv property is missing', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('should reuse previous ciphertext block when iv === null after encrypt', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    assert.throws(() => mode.start({}), /Invalid IV parameter/);
+    cbc.start({ iv: zeroIv() });
+
+    // encrypt one block to set internal _prev
+    const oneBlock = hexBuf('00112233445566778899aabbccddeeff');
+    const out1 = forge.util.createBuffer();
+    cbc.encrypt(oneBlock, out1, true);
+
+    // capture the previous ciphertext block
+    const prev = cbc._prev.slice(0);
+
+    // start again with iv: null – should reuse `prev`
+    cbc.start({ iv: null });
+
+    const secondPlain = hexBuf('ffeeddccbbaa99887766554433221100');
+    const out2 = forge.util.createBuffer();
+    cbc.encrypt(secondPlain, out2, true);
+
+    // Expected ciphertext = secondPlain XOR prev (identity cipher copies)
+    const expected = xorBuffers(
+      secondPlain,
+      forge.util.createBuffer(prev)
+    );
+    assert.strictEqual(
+      out2.bytes(),
+      expected.bytes(),
+      'Ciphertext when re‑using previous block does not match expected'
+    );
   });
 
-  it('throws when iv is a short array (length < blockSize)', function () {
-    const shortArray = [0, 1, 2, 3];
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('should throw when the iv property is missing', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    // The implementation calls iv.length as a function, which throws.
-    assert.throws(() => mode.start({ iv: shortArray }), /iv\.length is not a function/);
+    assert.throws(() => cbc.start({}), /Invalid IV parameter/);
   });
 
-  it('throws TypeError when start is called with undefined', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('should throw when IV length is shorter than blockSize', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    // node‑forge throws a TypeError about reading property 'iv' of undefined
-    assert.throws(() => mode.start(undefined), /Cannot read properties.*'iv'.*undefined/);
-  });
-
-  it('throws TypeError when start is called with null', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+    // three ints → 12 bytes (short)
+    const shortIv = forge.util.createBuffer();
+    [0, 0, 0].forEach(v => {
+      shortIv.putByte((v >>> 24) & 0xff);
+      shortIv.putByte((v >>> 16) & 0xff);
+      shortIv.putByte((v >>> 8) & 0xff);
+      shortIv.putByte(v & 0xff);
     });
-    // node‑forge throws a TypeError about reading property 'iv' of null
-    assert.throws(() => mode.start(null), /Cannot read properties.*'iv'.*null/);
+    assert.throws(() => cbc.start({ iv: shortIv }), /Invalid IV length/);
   });
 
-  it('throws TypeError when start is called with a number', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('single‑block encrypt with +1 cipher and zero IV', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: plusOneCipher(),
+      blockSize
     });
-    assert.throws(() => mode.start(12345), /Cannot use 'in' operator to search for 'iv' in 12345/);
+    cbc.start({ iv: zeroIv() });
+
+    const input = hexBuf('000102030405060708090a0b0c0d0e0f');
+    const output = forge.util.createBuffer();
+    cbc.encrypt(input, output, true);
+
+    // Expected: each byte +1 (no XOR effect because IV is zero)
+    const expected = hexBuf('0102030405060708090a0b0c0d0e0f10');
+    assert.strictEqual(
+      output.bytes(),
+      expected.bytes(),
+      'Ciphertext for single block does not match expected'
+    );
   });
 
-  it('throws when iv string is too short', function () {
-    const shortStr = '\x00\x01\x02\x03\x04\x05\x06\x07';
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('two‑block encrypt with +1 cipher and zero IV', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: plusOneCipher(),
+      blockSize
     });
-    assert.throws(() => mode.start({ iv: shortStr }), /Invalid IV length; got 8 bytes and expected 16 bytes/);
+    cbc.start({ iv: zeroIv() });
+
+    const input = hexBuf(
+      '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
+    );
+    const output = forge.util.createBuffer();
+    cbc.encrypt(input, output, true);
+
+    const expected = hexBuf(
+      '0102030405060708090a0b0c0d0e0f1011121415161718191a1b1c1d1e1f20'
+    );
+    assert.strictEqual(
+      output.bytes(),
+      expected.bytes(),
+      'Ciphertext for two blocks does not match expected'
+    );
   });
 
-  it('throws when iv buffer is too short', function () {
-    // Build a proper forge buffer of length 8
-    const shortBuf = node_forge.util.createBuffer();
-    shortBuf.putBytes('\x00\x01\x02\x03\x04\x05\x06\x07');
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('encrypt with custom non‑zero IV and identity cipher (no change)', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    assert.throws(() => mode.start({ iv: shortBuf }), /Invalid IV length; got 8 bytes and expected 16 bytes/);
+    // IV supplied as a hex string – convert to ByteBuffer
+    const ivStr = '00112233445566778899aabbccddeeff';
+    const ivBuf = forge.util.createBuffer(forge.util.hexToBytes(ivStr));
+    cbc.start({ iv: ivBuf });
+
+    const input = hexBuf('00112233445566778899aabbccddeeff');
+    const output = forge.util.createBuffer();
+    cbc.encrypt(input, output, true);
+
+    // XOR with identical IV yields the same bytes; identity cipher copies them.
+    const expected = hexBuf('00112233445566778899aabbccddeeff');
+    assert.strictEqual(
+      output.bytes(),
+      expected.bytes(),
+      'Ciphertext with custom IV should equal plaintext for identity cipher'
+    );
   });
 
-  it('throws TypeError when iv is an array of length 2 (<=4)', function () {
-    const badArray = [0, 1];
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('single‑block decrypt with +1 cipher (inverse of encrypt test)', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: plusOneCipher(),
+      blockSize
     });
-    assert.throws(() => mode.start({ iv: badArray }), /iv\.length is not a function/);
+    cbc.start({ iv: zeroIv() });
+
+    const ciphertext = hexBuf('0102030405060708090a0b0c0d0e0f10');
+    const output = forge.util.createBuffer();
+    cbc.decrypt(ciphertext, output, true);
+
+    const expected = hexBuf('000102030405060708090a0b0c0d0e0f');
+    assert.strictEqual(
+      output.bytes(),
+      expected.bytes(),
+      'Decrypted plaintext does not match original'
+    );
   });
 
-  it('throws TypeError when iv is a number', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('two‑block decrypt with +1 cipher', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: plusOneCipher(),
+      blockSize
     });
-    assert.throws(() => mode.start({ iv: 0xdeadbeef }), /iv\.length is not a function/);
+    cbc.start({ iv: zeroIv() });
+
+    const ciphertext = hexBuf(
+      '0102030405060708090a0b0c0d0e0f1011121415161718191a1b1c1d1e1f20'
+    );
+    const output = forge.util.createBuffer();
+    cbc.decrypt(ciphertext, output, true);
+
+    const expected = hexBuf(
+      '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
+    );
+    assert.strictEqual(
+      output.bytes(),
+      expected.bytes(),
+      'Decrypted two‑block plaintext does not match original'
+    );
   });
 
-  it('returns true and writes nothing when input < blockSize and finish = false', function () {
-    const shortIn = makeSequentialBuffer(0x20);
-    shortIn.truncate(blockSize - 8); // keep only 8 bytes
-    const result = cbcMode.encrypt(shortIn, outputBuffer, false);
-    assert.strictEqual(result, true);
-    assert.strictEqual(outputBuffer.length(), 0);
-  });
-
-  it('processes a final partial block when finish = true', function () {
-    const shortIn = makeSequentialBuffer(0x20);
-    shortIn.truncate(blockSize - 8); // 8‑byte input
-    // clone via bytes because forge buffers have no clone()
-    const clone = node_forge.util.createBuffer(shortIn.bytes());
-    cbcMode.encrypt(clone, outputBuffer, true);
-    // Expected ciphertext = IV XOR (input padded with zeros)
-    const padded = node_forge.util.createBuffer();
-    padded.putBytes(shortIn.bytes());
-    padded.fillWithByte(0, blockSize - shortIn.length()); // pad missing bytes with 0
-    const expected = xorBuffers(ivBuffer, padded);
-    assert.strictEqual(outputBuffer.length(), blockSize);
-    assert.deepStrictEqual(outputBuffer.bytes(), expected.bytes());
-  });
-
-  it('returns true and writes nothing for zero‑length input with finish = false', function () {
-    const empty = node_forge.util.createBuffer();
-    const result = cbcMode.encrypt(empty, outputBuffer, false);
-    assert.strictEqual(result, true);
-    assert.strictEqual(outputBuffer.length(), 0);
-  });
-
-  it('encrypts a full block correctly when finish = true', function () {
-    cbcMode.encrypt(node_forge.util.createBuffer(plainBuffer.bytes()), outputBuffer, true);
-    const expected = xorBuffers(ivBuffer, plainBuffer);
-    assert.deepStrictEqual(outputBuffer.bytes(), expected.bytes());
-  });
-
-  it('processes two full blocks sequentially (first block only)', function () {
-    const doublePlain = node_forge.util.createBuffer();
-    doublePlain.putBytes(plainBuffer.bytes());
-    doublePlain.putBytes(plainBuffer.bytes()); // same block twice
-    // Use finish = true so the first block is emitted
-    cbcMode.encrypt(doublePlain, outputBuffer, true);
-    // First block: IV XOR plain
-    const first = xorBuffers(ivBuffer, plainBuffer);
-    const expected = node_forge.util.createBuffer();
-    expected.putBytes(first.bytes());
-    assert.deepStrictEqual(outputBuffer.bytes(), expected.bytes());
-  });
-
-  it('throws when encrypt is called before start (no _prev)', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('should throw TypeError when decrypt is called before start', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: plusOneCipher(),
+      blockSize
     });
-    const buf = node_forge.util.createBuffer(plainBuffer.bytes());
-    // node‑forge throws a TypeError when trying to read property '0' of undefined
-    assert.throws(() => mode.encrypt(buf, outputBuffer, true), /Cannot read properties.*'0'/);
+    const ciphertext = hexBuf('0102030405060708090a0b0c0d0e0f10');
+    const out = forge.util.createBuffer();
+    assert.throws(() => cbc.decrypt(ciphertext, out, true), TypeError);
   });
 
-  it('throws when cipher is missing', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      blockSize: blockSize // no cipher supplied
+  it('pads a 10‑byte buffer with 0x06 bytes (PKCS#7)', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    mode.start({ iv: ivBuffer.bytes() });
-    // node‑forge throws a TypeError when trying to read 'encrypt' of undefined
-    assert.throws(() => mode.encrypt(node_forge.util.createBuffer(plainBuffer.bytes()), outputBuffer, true), /Cannot read properties.*'encrypt'/);
+    const input = hexBuf('0102030405060708090a'); // 10 bytes
+    cbc.pad(input, {}); // options not used
+    const expected = hexBuf('0102030405060708090a060606060606');
+    assert.strictEqual(
+      input.bytes(),
+      expected.bytes(),
+      'Padding result does not match expected PKCS#7 padding'
+    );
   });
 
-  it('throws when input buffer lacks getInt32 method', function () {
-    const badInput = { length: () => blockSize };
-    assert.throws(() => cbcMode.encrypt(badInput, outputBuffer, true), /input\.getInt32 is not a function/);
-  });
-
-  it('decrypts a full block correctly', function () {
-    // encrypt first to obtain ciphertext
-    const cipherBuf = node_forge.util.createBuffer();
-    cbcMode.encrypt(node_forge.util.createBuffer(plainBuffer.bytes()), cipherBuf, true);
-
-    // fresh decryptor
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('adds a full padding block when input length equals blockSize', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    mode.start({ iv: ivBuffer.bytes() });
-    mode.decrypt(node_forge.util.createBuffer(cipherBuf.bytes()), outputBuffer, false);
-
-    const expected = xorBuffers(ivBuffer, cipherBuf);
-    assert.deepStrictEqual(outputBuffer.bytes(), expected.bytes());
+    const input = hexBuf('00112233445566778899aabbccddeeff'); // 16 bytes
+    cbc.pad(input, {});
+    const expected = hexBuf(
+      '00112233445566778899aabbccddeeff10101010101010101010101010101010'
+    );
+    assert.strictEqual(
+      input.bytes(),
+      expected.bytes(),
+      'Full‑block padding does not match expected'
+    );
   });
 
-  it('processes two full ciphertext blocks sequentially', function () {
-    // encrypt two blocks
-    const doublePlain = node_forge.util.createBuffer();
-    doublePlain.putBytes(plainBuffer.bytes());
-    doublePlain.putBytes(plainBuffer.bytes());
-    const cipherBuf = node_forge.util.createBuffer();
-    cbcMode.encrypt(doublePlain, cipherBuf, true);
-
-    // decrypt with fresh instance
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('removes valid PKCS#7 padding and returns true', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    mode.start({ iv: ivBuffer.bytes() });
-    mode.decrypt(node_forge.util.createBuffer(cipherBuf.bytes()), outputBuffer, false);
-
-    // Expected plaintext = original doublePlain
-    assert.deepStrictEqual(outputBuffer.bytes(), doublePlain.bytes());
+    // Data ends with 0x07, padding is 0x06 repeated 6 times
+    const output = hexBuf('01020304050507060606060606'); // 6 data bytes + 6 padding bytes
+    const ret = cbc.unpad(output, { overflow: 0 });
+    const expected = hexBuf('01020304050507');
+    assert.strictEqual(ret, true, 'unpad should return true for valid padding');
+    assert.strictEqual(
+      output.bytes(),
+      expected.bytes(),
+      'Output buffer not correctly truncated after unpad'
+    );
   });
 
-  it('throws when decrypt is called before start (no _prev)', function () {
-    const mode = new node_forge.cipher.modes.cbc({
-      cipher: dummyCipher,
-      blockSize: blockSize
+  it('returns false when overflow option is > 0', function () {
+    const cbc = new forge.cipher.modes.cbc({
+      cipher: identityCipher(),
+      blockSize
     });
-    const buf = node_forge.util.createBuffer(plainBuffer.bytes());
-    // node‑forge throws a TypeError when trying to read property '0' of undefined
-    assert.throws(() => mode.decrypt(buf, outputBuffer, true), /Cannot read properties.*'0'/);
-  });
-
-  it('adds a full block of padding when input length equals blockSize', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes()); // 16 bytes
-    cbcMode.pad(buf, {});
-    assert.strictEqual(buf.length(), blockSize * 2);
-    // last 16 bytes should be 0x10
-    for (let i = blockSize; i < blockSize * 2; ++i) {
-      assert.strictEqual(buf.at(i), 0x10);
-    }
-  });
-
-  it('adds correct padding when input is shorter than blockSize', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes().substring(0, 10)); // 10 bytes
-    cbcMode.pad(buf, {});
-    assert.strictEqual(buf.length(), blockSize);
-    // last 6 bytes should be 0x06
-    for (let i = 10; i < blockSize; ++i) {
-      assert.strictEqual(buf.at(i), 0x06);
-    }
-  });
-
-  it('adds a full block of padding for zero‑length input', function () {
-    const buf = node_forge.util.createBuffer();
-    cbcMode.pad(buf, {});
-    assert.strictEqual(buf.length(), blockSize);
-    for (let i = 0; i < blockSize; ++i) {
-      assert.strictEqual(buf.at(i), 0x10);
-    }
-  });
-
-  it('adds a single padding byte when input is one byte short', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes().substring(0, 15)); // 15 bytes
-    cbcMode.pad(buf, {});
-    assert.strictEqual(buf.length(), blockSize);
-    assert.strictEqual(buf.at(15), 0x01);
-  });
-
-  it('returns false when overflow > 0', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes());
-    const result = cbcMode.unpad(buf, { overflow: 1 });
-    assert.strictEqual(result, false);
-  });
-
-  it('returns false when padding count exceeds blockSize<<2', function () {
-    const buf = node_forge.util.createBuffer();
-    // fill with 15 zero bytes then a bad padding count 0x50
-    for (let i = 0; i < blockSize - 1; ++i) {
-      buf.putByte(0);
-    }
-    buf.putByte(0x50);
-    const result = cbcMode.unpad(buf, { overflow: 0 });
-    assert.strictEqual(result, false);
-  });
-
-  it('truncates valid padding (0x04) correctly', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes().substring(0, 12)); // 12 bytes of data
-    buf.fillWithByte(0x04, 4); // add four 0x04 padding bytes
-    const result = cbcMode.unpad(buf, { overflow: 0 });
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 12);
-  });
-
-  it('leaves buffer unchanged when padding byte is 0x00', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes());
-    // replace last byte with 0x00 (no padding)
-    const bytes = buf.bytes().slice(0, -1) + '\x00';
-    const newBuf = node_forge.util.createBuffer(bytes);
-    const result = cbcMode.unpad(newBuf, { overflow: 0 });
-    assert.strictEqual(result, true);
-    assert.strictEqual(newBuf.length(), blockSize);
-  });
-
-  it('removes an entire block when padding byte equals blockSize (0x10)', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes());
-    buf.fillWithByte(0x10, blockSize); // full block of padding
-    const result = cbcMode.unpad(buf, { overflow: 0 });
-    assert.strictEqual(result, true);
-    // After removing the padding block, only the original data block remains
-    assert.strictEqual(buf.length(), blockSize);
-  });
-
-  it('truncates 5‑byte padding correctly', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes(plainBuffer.bytes().substring(0, 11)); // 11 bytes of data
-    buf.fillWithByte(0x05, 5); // add five 0x05 padding bytes
-    const result = cbcMode.unpad(buf, { overflow: 0 });
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 11);
+    const output = hexBuf('0102030405060708');
+    const ret = cbc.unpad(output, { overflow: 2 });
+    assert.strictEqual(ret, false, 'unpad should reject data with overflow');
   });
 });

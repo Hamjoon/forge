@@ -2,52 +2,56 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.shiftRight', function () {
+  // Shortcut to the constructor for readability
   let BigInteger;
-  let instance;
 
-  // Runs once before the whole suite
   before(function () {
-    // Grab the constructor from the exported namespace
+    // Exported by node-forge as `jsbn.BigInteger`
     BigInteger = node_forge.jsbn.BigInteger;
   });
 
-  // Runs before each test case
-  beforeEach(function () {
-    // Fresh BigInteger for each test (decimal 100)
-    instance = new BigInteger('100', 10);
+  /**
+   * Helper that creates a BigInteger from a JavaScript Number or string
+   * and returns its decimal string representation.
+   */
+  function shiftRight(value, bits) {
+    const bi = new BigInteger(value);
+    const shifted = bi.shiftRight(bits);
+    return shifted.toString(10);
+  }
+
+  it('should return the same value when shifting by 0 bits', function () {
+    assert.strictEqual(shiftRight('12345678901234567890', 0), '12345678901234567890');
+    assert.strictEqual(shiftRight('-9876543210987654321', 0), '-9876543210987654321');
   });
 
-  // Runs after each test case
-  afterEach(function () {
-    // Release the reference – not strictly required but keeps the pattern clear
-    instance = null;
+  it('should correctly shift positive numbers to the right', function () {
+    // 2^20 = 1048576; shifting right by 4 bits => 2^16 = 65536
+    assert.strictEqual(shiftRight('1048576', 4), '65536');
+
+    // 1024 >> 2 = 256
+    assert.strictEqual(shiftRight('1024', 2), '256');
+
+    // 5 >> 10 = 0 (shift beyond bit length)
+    assert.strictEqual(shiftRight('5', 10), '0');
   });
 
-  // Runs once after the whole suite
-  after(function () {
-    BigInteger = null;
+  it('should correctly shift negative numbers to the right (arithmetic shift)', function () {
+    // -1024 >> 2 = -256
+    assert.strictEqual(shiftRight('-1024', 2), '-256');
+
+    // -5 >> 1 = -3 (since -5 = ...11111011, arithmetic shift yields ...11111101 = -3)
+    assert.strictEqual(shiftRight('-5', 1), '-3');
+
+    // -1 >> 10 = -1 (sign bit stays set)
+    assert.strictEqual(shiftRight('-1', 10), '-1');
   });
 
-  it('should shift right by 1 bit (divide by 2)', function () {
-    const shifted = instance.shiftRight(1);
-    const expected = new BigInteger('50', 10); // 100 / 2 = 50
-    assert.strictEqual(shifted.compareTo(expected), 0);
-  });
-
-  it('should shift right by multiple bits', function () {
-    const shifted = instance.shiftRight(3);
-    const expected = new BigInteger('12', 10); // 100 / 8 = 12 (integer division)
-    assert.strictEqual(shifted.compareTo(expected), 0);
-  });
-
-  it('should return the same value when shifting by 0', function () {
-    const shifted = instance.shiftRight(0);
-    assert.strictEqual(shifted.compareTo(instance), 0);
-  });
-
-  it('should handle shifting larger than the bit length (result zero)', function () {
-    const shifted = instance.shiftRight(10); // 2^10 > 100
-    const expected = new BigInteger('0', 10);
-    assert.strictEqual(shifted.compareTo(expected), 0);
+  it('should handle large numbers without loss of precision', function () {
+    // 2^100 = 1267650600228229401496703205376
+    const twoPow100 = '1267650600228229401496703205376';
+    // shifting right by 50 bits => 2^50
+    const expected = '1125899906842624';
+    assert.strictEqual(shiftRight(twoPow100, 50), expected);
   });
 });

@@ -1,53 +1,93 @@
 const assert = require('assert');
-const forge = require('node-forge');
+const node_forge = require('node-forge');
 
 describe('pki.privateKeyToAsn1', function () {
-  /** the RSA private key that will be used for all tests */
-  let privateKey;
+  let privateKey; // the original private key generated for the tests
+  let asn1Obj;   // the ASN.1 representation produced by privateKeyToAsn1
 
-  /** generate a small RSA key‑pair once for the whole suite */
+  // -------------------------------------------------------------------------
+  // Helper: compare two forge BigIntegers for equality
+  // -------------------------------------------------------------------------
+  function assertBigIntEqual(actual, expected, name) {
+    assert(
+      actual.compareTo(expected) === 0,
+      `${name} does not match. Expected ${expected.toString(16)}, got ${actual.toString(16)}`
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Set up a deterministic (but still random) RSA key pair once for the suite.
+  // Using a small key size keeps the test fast while still exercising all
+  // components of the private key (n, e, d, p, q, dP, dQ, qInv).
+  // -------------------------------------------------------------------------
   before(function () {
-    // a 512‑bit key is fast enough for unit tests
-    const keypair = forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 });
-    privateKey = keypair.privateKey;
+    // generateKeyPair without a callback returns the keys synchronously
+    const keyPair = node_forge.pki.rsa.generateKeyPair(512);
+    privateKey = keyPair.privateKey;
   });
 
-  it('should return a valid ASN.1 RSAPrivateKey structure', function () {
-    const asn1Obj = forge.pki.privateKeyToAsn1(privateKey);
-
-    // basic ASN.1 sanity checks
-    assert.strictEqual(asn1Obj.tagClass, forge.asn1.Class.UNIVERSAL);
-    assert.strictEqual(asn1Obj.type, forge.asn1.Type.SEQUENCE);
-    assert.ok(asn1Obj.constructed, 'RSAPrivateKey must be constructed');
-
-    // RSAPrivateKey ::= SEQUENCE { version, n, e, d, p, q, dP, dQ, qInv }
-    // → 9 children (1 version + 8 integers)
-    assert.strictEqual(asn1Obj.value.length, 9, 'Expected 9 children');
-
-    // each child should be an INTEGER (except the version which is also INTEGER)
-    asn1Obj.value.forEach(child => {
-      assert.strictEqual(child.type, forge.asn1.Type.INTEGER);
-    });
+  // -------------------------------------------------------------------------
+  // Convert the private key to ASN.1 before each test so that each test works
+  // with a fresh copy (the conversion itself is pure, but this mirrors the
+  // typical “given” phase of the original test files).
+  // -------------------------------------------------------------------------
+  beforeEach(function () {
+    asn1Obj = node_forge.pki.privateKeyToAsn1(privateKey);
   });
 
-  it('should round‑trip via DER encoding/decoding', function () {
-    const asn1Obj = forge.pki.privateKeyToAsn1(privateKey);
-    const derBytes = forge.asn1.toDer(asn1Obj).getBytes();
+  // -------------------------------------------------------------------------
+  // No per‑test cleanup is required for this pure‑function test.
+  // -------------------------------------------------------------------------
+  afterEach(function () {});
 
-    // decode the DER back to an ASN.1 object
-    const decodedAsn1 = forge.asn1.fromDer(derBytes);
-    const recoveredKey = forge.pki.privateKeyFromAsn1(decodedAsn1);
+  after(function () {});
 
-    // compare all key components for equality
-    const components = ['n', 'e', 'd', 'p', 'q', 'dP', 'dQ', 'qInv'];
-    components.forEach(comp => {
-      assert.ok(
-        privateKey[comp].equals(recoveredKey[comp]),
-        `Component ${comp} should match after round‑trip`
-      );
-    });
+  // -------------------------------------------------------------------------
+  // 1. Basic structural checks on the ASN.1 object.
+  // -------------------------------------------------------------------------
+  it('should return a SEQUENCE ASN.1 object with the correct number of children', function () {
+    // The ASN.1 object should be a universal SEQUENCE with 9 children
+    // (version + 8 RSA key integers).
+    const asn1 = node_forge.asn1;
+    // NOTE: In node‑forge the class field is named `tagClass`.
+    assert.strictEqual(asn1.Class.UNIVERSAL, asn1Obj.tagClass, 'Class should be UNIVERSAL');
+    assert.strictEqual(asn1.Type.SEQUENCE, asn1Obj.type, 'Type should be SEQUENCE');
+    assert.strictEqual(true, asn1Obj.constructed, 'Sequence must be constructed');
+    assert.strictEqual(9, asn1Obj.value.length, 'Sequence should contain 9 elements');
   });
 
-  // The following data‑driven test block was removed because it referenced an
-  // undefined `test` variable, causing a ReferenceError during loading.
+  // -------------------------------------------------------------------------
+  // 2. Round‑trip conversion: ASN.1 → privateKey → ASN.1 should preserve all
+  //    components of the key.
+  // -------------------------------------------------------------------------
+  it('should round‑trip correctly via privateKeyFromAsn1', function () {
+    // Convert the ASN.1 back into a private key object
+    const roundTripKey = node_forge.pki.privateKeyFromAsn1(asn1Obj);
+
+    // Verify each component matches the original key
+    assertBigIntEqual(roundTripKey.n, privateKey.n, 'modulus (n)');
+    assertBigIntEqual(roundTripKey.e, privateKey.e, 'public exponent (e)');
+    assertBigIntEqual(roundTripKey.d, privateKey.d, 'private exponent (d)');
+    assertBigIntEqual(roundTripKey.p, privateKey.p, 'prime1 (p)');
+    assertBigIntEqual(roundTripKey.q, privateKey.q, 'prime2 (q)');
+    assertBigIntEqual(roundTripKey.dP, privateKey.dP, 'exponent1 (dP)');
+    assertBigIntEqual(roundTripKey.dQ, privateKey.dQ, 'exponent2 (dQ)');
+    assertBigIntEqual(roundTripKey.qInv, privateKey.qInv, 'coefficient (qInv)');
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. Ensure the function throws when called with an invalid argument.
+  // -------------------------------------------------------------------------
+  it('should throw a TypeError when called with a non‑object', function () {
+    assert.throws(
+      () => node_forge.pki.privateKeyToAsn1(null),
+      TypeError,
+      'Calling with null should throw a TypeError'
+    );
+    assert.throws(
+      () => node_forge.pki.privateKeyToAsn1({}),
+      TypeError,
+      'Calling with an empty object should throw a TypeError'
+    );
+  });
 });

@@ -2,112 +2,108 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('pki.publicKeyToPem', function () {
-  let keypair; // will hold the generated RSA key pair
+  let keyPair; // will hold the RSA key pair for the whole suite
 
-  // Generate a small RSA key pair once for all tests.
+  // -------------------------------------------------------------------------
+  // Suite‑level setup – generate a small RSA key pair once.  The key size is
+  // deliberately tiny (512 bits) so the test runs quickly while still being
+  // a valid RSA key for node‑forge.
+  // -------------------------------------------------------------------------
   before(function () {
-    // generateKeyPair can be called synchronously when no callback is supplied.
-    // Use a modest key size to keep the test fast.
-    keypair = node_forge.pki.rsa.generateKeyPair({bits: 512, e: 0x10001});
-    assert(keypair && keypair.publicKey && keypair.privateKey,
-      'Failed to generate RSA key pair for tests');
-  });
-
-  beforeEach(function () {
-    // No per‑test setup needed at the moment.
-  });
-
-  afterEach(function () {
-    // No per‑test teardown needed.
+    // generateKeyPair is synchronous when called without a callback.
+    keyPair = node_forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 });
+    assert(keyPair && keyPair.publicKey, 'Failed to generate RSA key pair');
   });
 
   after(function () {
-    // Clean up references.
-    keypair = null;
+    // Release the generated key pair (helps GC in long test runs).
+    keyPair = null;
   });
 
-  it('should return a PEM string with correct header/footer', function () {
-    const pem = node_forge.pki.publicKeyToPem(keypair.publicKey);
-    // PEM should be a string.
-    assert.strictEqual(typeof pem, 'string');
-    // Header and footer must be present.
-    assert(pem.includes('-----BEGIN PUBLIC KEY-----'),
-      'Missing PEM header');
-    assert(pem.includes('-----END PUBLIC KEY-----'),
-      'Missing PEM footer');
-    // The content between header/footer should be base64‑encoded data.
+  // -------------------------------------------------------------------------
+  // Test 1 – basic conversion: the PEM string must contain the proper header
+  // and footer and must be a non‑empty string.
+  // -------------------------------------------------------------------------
+  it('should convert a public RSA key to PEM with default line length', function () {
+    const pem = node_forge.pki.publicKeyToPem(keyPair.publicKey);
+
+    // PEM must start and end with the correct delimiters.
+    assert.ok(pem.startsWith('-----BEGIN PUBLIC KEY-----'), 'Missing PEM header');
+    assert.ok(pem.trim().endsWith('-----END PUBLIC KEY-----'), 'Missing PEM footer');
+
+    // Extract the body (everything between the header and footer) and strip
+    // any line‑break characters. This approach works regardless of whether the
+    // platform uses LF or CRLF line endings.
     const body = pem
-      .replace('-----BEGIN PUBLIC KEY-----', '')
-      .replace('-----END PUBLIC KEY-----', '')
+      .replace(/-----BEGIN PUBLIC KEY-----/, '')
+      .replace(/-----END PUBLIC KEY-----/, '')
       .replace(/\r?\n/g, '');
-    // Base64 strings length should be a multiple of 4.
-    assert.strictEqual(body.length % 4, 0,
-      'PEM body is not valid base64');
+
+    assert.ok(/^[A-Za-z0-9+/=]+$/.test(body), 'PEM body is not valid base64');
+    assert.ok(body.length > 0, 'PEM body is empty');
   });
 
-  it('should be reversible via publicKeyFromPem', function () {
-    const pem = node_forge.pki.publicKeyToPem(keypair.publicKey);
-    const recoveredKey = node_forge.pki.publicKeyFromPem(pem);
-    // Compare the essential RSA parameters.
-    assert.strictEqual(
-      recoveredKey.n.toString(16),
-      keypair.publicKey.n.toString(16),
-      'Modulus does not match after PEM round‑trip');
-    assert.strictEqual(
-      recoveredKey.e.toString(16),
-      keypair.publicKey.e.toString(16),
-      'Exponent does not match after PEM round‑trip');
-  });
+  // -------------------------------------------------------------------------
+  // Test 2 – custom maxline: each line of the base64 payload must be ≤
+  // the supplied maxline value (header/footer are exempt).
+  // -------------------------------------------------------------------------
+  it('should respect the maxline option', function () {
+    const maxLine = 10; // a deliberately small value to make the check easy
+    const pem = node_forge.pki.publicKeyToPem(keyPair.publicKey, maxLine);
+    const lines = pem.split('\n');
 
-  it('should respect the maxline option (default 64)', function () {
-    const pem = node_forge.pki.publicKeyToPem(keypair.publicKey);
-    const lines = pem.split(/\r?\n/);
-    // First and last lines are the header/footer, ignore them.
-    const bodyLines = lines.slice(1, -1);
-    // Every body line length must be <= 64 characters.
-    bodyLines.forEach((line, idx) => {
-      assert(
-        line.length <= 64,
-        `Line ${idx + 2} exceeds default max line length of 64`);
+    // Remove any header/footer lines (they start with -----) and ignore empty lines.
+    const payloadLines = lines.filter(line => line && !line.startsWith('-----'));
+
+    payloadLines.forEach((line, idx) => {
+      // Trim possible carriage‑return characters before measuring length.
+      const cleanLine = line.replace(/\r/g, '');
+      assert.ok(
+        cleanLine.length <= maxLine,
+        `Line ${idx + 1} exceeds maxline (${cleanLine.length} > ${maxLine})`
+      );
     });
   });
 
-  it('should allow a custom maxline value', function () {
-    const customMax = 30;
-    const pem = node_forge.pki.publicKeyToPem(keypair.publicKey, customMax);
-    const lines = pem.split(/\r?\n/);
-    const bodyLines = lines.slice(1, -1);
-    bodyLines.forEach((line, idx) => {
-      assert(
-        line.length <= customMax,
-        `Line ${idx + 2} exceeds custom max line length of ${customMax}`);
-    });
+  // -------------------------------------------------------------------------
+  // Test 3 – invalid input: calling the function with an object that does not
+  // look like a public key should throw an error (node‑forge will eventually
+  // try to access key.n / key.e and fail).
+  // -------------------------------------------------------------------------
+  it('should throw when called with an invalid key object', function () {
+    assert.throws(() => {
+      // Pass a plain object; node‑forge will attempt to read .n and .e.
+      node_forge.pki.publicKeyToPem({});
+    }, TypeError);
   });
 
-    it('should throw when the key object is missing the modulus (n)', function () {
-        // Construct a key with only the exponent.
-        const e = new node_forge.jsbn.BigInteger('010001', 16);
-        const incompleteKey = { e }; // `n` is intentionally omitted.
-        assert.throws(
-          () => node_forge.pki.publicKeyToPem(incompleteKey),
-          /modulus|n|missing/i,
-          'Expected an error due to missing modulus (n)'
-        );
-      });
+  it('should throw when called with null', function () {
+    assert.throws(() => {
+      node_forge.pki.publicKeyToPem(null);
+    }, TypeError);
+  });
 
-    it('should throw when the key argument is null', function () {
-        assert.throws(
-          () => node_forge.pki.publicKeyToPem(null),
-          /null|undefined|invalid/i,
-          'Expected an error when key is null'
-        );
-      });
+  it('should ignore extra properties on a valid key object', function () {
+    // Clone the valid key and add a bogus property.
+    const keyWithExtra = Object.assign({ foo: 'bar' }, keyPair.publicKey);
+    const pem = node_forge.pki.publicKeyToPem(keyWithExtra);
 
-    it('should throw when the key argument is undefined', function () {
-        assert.throws(
-          () => node_forge.pki.publicKeyToPem(undefined),
-          /null|undefined|invalid/i,
-          'Expected an error when key is undefined'
-        );
-      });
+    // Header / footer must still be correct.
+    assert.ok(pem.startsWith('-----BEGIN PUBLIC KEY-----'), 'Missing PEM header');
+    assert.ok(pem.trim().endsWith('-----END PUBLIC KEY-----'), 'Missing PEM footer');
+
+    // Verify the PEM can be parsed back to the original key.
+    const parsedKey = node_forge.pki.publicKeyFromPem(pem);
+    // The modulus (n) and exponent (e) should match the original key.
+    assert.strictEqual(
+      parsedKey.n.toString(16),
+      keyPair.publicKey.n.toString(16),
+      'Modulus mismatch after round‑trip'
+    );
+    assert.strictEqual(
+      parsedKey.e.toString(16),
+      keyPair.publicKey.e.toString(16),
+      'Exponent mismatch after round‑trip'
+    );
+  });
 });

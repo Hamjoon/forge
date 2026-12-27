@@ -1,369 +1,377 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
-const crypto = require('crypto');
-
-function toBinaryString(buf) {
-  // Convert a Buffer to a binary string (each byte as a character)
-  return buf.toString('binary');
-}
 
 describe('ed25519.verify', function () {
-  // Variables that will be reused across tests
+  // shared fixtures
   let keyPair;
-  let message;
-  let signature;      // signature for the long message
-  let testSignature;  // signature for the short test message ("test")
-  let emptySignature; // signature of an empty message
-  let pkStr;          // binary string version of public key
+  let otherKeyPair;
+  const message = 'Hello, world!';
+  const baseMessage = message; // used in the verification matrix
 
-  // Deterministic test fixtures
-  const testMsg = Buffer.from('test', 'utf8'); // used in many helper tests
-
-  // Generate a deterministic key pair and signatures once for the suite
+  // -----------------------------------------------------------------
+  // Global setup – generate key pairs once for the whole suite
+  // -----------------------------------------------------------------
   before(function () {
-    // Use a fixed seed so the test is reproducible
-    const seed = Buffer.alloc(node_forge.ed25519.constants.SEED_BYTE_LENGTH, 0x01);
-    keyPair = node_forge.ed25519.generateKeyPair({ seed });
-
-    // Signature for a longer message (used by many generic tests)
-    message = Buffer.from('The quick brown fox jumps over the lazy dog', 'utf8');
-    signature = node_forge.ed25519.sign({
-      message,
-      privateKey: keyPair.privateKey
-    });
-
-    // Signature for the short "test" message (used by type‑flexibility tests)
-    testSignature = node_forge.ed25519.sign({
-      message: testMsg,
-      privateKey: keyPair.privateKey
-    });
-
-    // Helper fixtures
-    emptySignature = node_forge.ed25519.sign({
-      message: Buffer.alloc(0),
-      privateKey: keyPair.privateKey
-    });
-    pkStr = toBinaryString(keyPair.publicKey);
+    // generateKeyPair returns {publicKey, privateKey}
+    keyPair = node_forge.ed25519.generateKeyPair();
+    otherKeyPair = node_forge.ed25519.generateKeyPair();
   });
 
+  // -----------------------------------------------------------------
+  // Per‑test hooks – nothing special needed at the moment
+  // -----------------------------------------------------------------
+  beforeEach(function () {
+    // placeholder for future per‑test initialization
+  });
+
+  afterEach(function () {
+    // placeholder for per‑test cleanup (e.g., zeroing buffers)
+  });
+
+  // -----------------------------------------------------------------
+  // Global teardown – release references
+  // -----------------------------------------------------------------
   after(function () {
-    // Clean up references
     keyPair = null;
-    message = null;
-    signature = null;
-    testSignature = null;
-    emptySignature = null;
+    otherKeyPair = null;
   });
 
-  it('should return true for a valid signature', function () {
-    const result = node_forge.ed25519.verify({
+  // -----------------------------------------------------------------
+  // Test cases
+  // -----------------------------------------------------------------
+  it('should verify a valid signature', function () {
+    const signature = node_forge.ed25519.sign({
+      message,
+      privateKey: keyPair.privateKey,
+      encoding: 'utf8' // required for string messages
+    });
+
+    const verified = node_forge.ed25519.verify({
       message,
       signature,
-      publicKey: keyPair.publicKey
+      publicKey: keyPair.publicKey,
+      encoding: 'utf8' // <-- added
     });
-    assert.strictEqual(result, true);
+
+    assert.strictEqual(verified, true);
   });
 
-  it('should return false for an invalid signature', function () {
-    // Corrupt one byte of the signature
-    const badSig = Buffer.from(signature);
-    badSig[0] ^= 0xff; // flip bits
-
-    const result = node_forge.ed25519.verify({
+  it('should return false for a corrupted signature', function () {
+    const signature = node_forge.ed25519.sign({
       message,
-      signature: badSig,
-      publicKey: keyPair.publicKey
+      privateKey: keyPair.privateKey,
+      encoding: 'utf8'
     });
-    assert.strictEqual(result, false);
+
+    // corrupt a single byte
+    signature[0] ^= 0xff;
+
+    const verified = node_forge.ed25519.verify({
+      message,
+      signature,
+      publicKey: keyPair.publicKey,
+      encoding: 'utf8' // <-- added
+    });
+
+    assert.strictEqual(verified, false);
   });
 
   it('should throw TypeError when signature is missing', function () {
     assert.throws(() => {
       node_forge.ed25519.verify({
         message,
-        // signature omitted on purpose
         publicKey: keyPair.publicKey
       });
     }, TypeError);
   });
 
   it('should throw TypeError when signature length is incorrect', function () {
-    const shortSig = Buffer.alloc(10); // too short
+    const badSig = Buffer.alloc(10); // too short
     assert.throws(() => {
       node_forge.ed25519.verify({
         message,
-        signature: shortSig,
+        signature: badSig,
         publicKey: keyPair.publicKey
       });
     }, TypeError);
   });
 
   it('should throw TypeError when publicKey length is incorrect', function () {
-    const shortKey = Buffer.alloc(10);
+    const signature = node_forge.ed25519.sign({
+      message,
+      privateKey: keyPair.privateKey,
+      encoding: 'utf8'
+    });
+
+    const badPk = Buffer.alloc(10); // too short
     assert.throws(() => {
       node_forge.ed25519.verify({
         message,
         signature,
-        publicKey: shortKey
+        publicKey: badPk
       });
     }, TypeError);
   });
 
-  it('throws when signature is null/undefined', function () {
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        // use a valid Buffer message so the error originates from the signature check
-        message: Buffer.alloc(0),
-        signature: null,
-        publicKey: keyPair.publicKey
+  it('should handle the full verification matrix', function () {
+    // -----------------------------------------------------------------
+    // Prepare reusable artefacts
+    // -----------------------------------------------------------------
+    const baseSig = node_forge.ed25519.sign({
+      message: baseMessage,
+      privateKey: keyPair.privateKey,
+      encoding: 'utf8'
+    });
+
+    const helloMsg = 'hello world';
+    const helloSig = node_forge.ed25519.sign({
+      message: helloMsg,
+      privateKey: keyPair.privateKey,
+      encoding: 'utf8'
+    });
+
+    // Helper to turn a Buffer into a forge ByteBuffer (binary)
+    const toByteBuffer = (buf) => new node_forge.util.ByteBuffer(buf.toString('binary'), 'binary');
+
+    // Mapping from placeholder names used in the JSON to concrete values
+    const valueMap = {
+      // messages
+      msg: baseMessage,
+      msgUint8: new Uint8Array(Buffer.from(baseMessage)),
+      msgByteBuffer: new node_forge.util.ByteBuffer(baseMessage, 'utf8'),
+      helloWorld: helloMsg,
+      plainStringMessage: 'plainStringMessage',
+      // signatures
+      sig: baseSig,
+      tamperedSig: (() => {
+        const s = Buffer.from(baseSig);
+        s[0] ^= 0xff;
+        return s;
+      })(),
+      sigFromString: helloSig,
+      sigUint8: new Uint8Array(baseSig),
+      sigByteBuffer: toByteBuffer(baseSig),
+      validSig: baseSig,
+      // public keys
+      pk: keyPair.publicKey,
+      otherPk: otherKeyPair.publicKey,
+      pkUint8: new Uint8Array(keyPair.publicKey),
+      pkByteBuffer: toByteBuffer(keyPair.publicKey),
+      validPk: keyPair.publicKey,
+      // malformed buffers
+      shortSig: Buffer.alloc(63), // 63 bytes (one byte short)
+      longSig: Buffer.alloc(65),  // 65 bytes (one byte too long)
+      shortPk: Buffer.alloc(31),  // 31 bytes (one byte short)
+      longPk: Buffer.alloc(33)    // 33 bytes (one byte too long)
+    };
+
+    // -----------------------------------------------------------------
+    // Test matrix (mirrors the provided JSON)
+    // -----------------------------------------------------------------
+    const cases = [
+      {
+        description: 'Valid verification – a message signed with a private key is correctly verified using the matching public key.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'sig' },
+          { parameter: 'publicKey', value: 'pk' }
+        ],
+        expected: true
+      },
+      {
+        description: 'Invalid signature – one byte of a valid signature is altered; verification must fail.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'tamperedSig' },
+          { parameter: 'publicKey', value: 'pk' }
+        ],
+        expected: false
+      },
+      {
+        description: 'Mismatched public key – signature is verified against a different public key; verification must fail.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'sig' },
+          { parameter: 'publicKey', value: 'otherPk' }
+        ],
+        expected: false
+      },
+      {
+        description: 'Signature length error – signature buffer is 63 bytes (one byte short); function should throw a TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'shortSig' },
+          { parameter: 'publicKey', value: 'pk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Public key length error – public key buffer is 31 bytes (one byte short); function should throw a TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'sig' },
+          { parameter: 'publicKey', value: 'shortPk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Missing signature – the `signature` option is omitted; function should throw a TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'publicKey', value: 'pk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'String message with explicit UTF‑8 encoding – sign a UTF‑8 string and verify it; result must be true.',
+        input: [
+          { parameter: 'message', value: 'helloWorld' },
+          { parameter: 'signature', value: 'sigFromString' },
+          { parameter: 'publicKey', value: 'pk' },
+          { parameter: 'encoding', value: 'utf8' }
+        ],
+        expected: true
+      },
+      {
+        description: 'All inputs supplied as Uint8Array instances – verification must succeed.',
+        input: [
+          { parameter: 'message', value: 'msgUint8' },
+          { parameter: 'signature', value: 'sigUint8' },
+          { parameter: 'publicKey', value: 'pkUint8' }
+        ],
+        expected: true
+      },
+      {
+        description: 'All inputs supplied as forge ByteBuffer instances – verification must succeed.',
+        input: [
+          { parameter: 'message', value: 'msgByteBuffer' },
+          { parameter: 'signature', value: 'sigByteBuffer' },
+          { parameter: 'publicKey', value: 'pkByteBuffer' }
+        ],
+        expected: true
+      },
+      {
+        description: 'Missing message – `options.message` (and `options.md`) are not provided; should throw a TypeError.',
+        input: [
+          { parameter: 'signature', value: 'validSig' },
+          { parameter: 'publicKey', value: 'validPk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'String message without explicit encoding – should throw a TypeError about missing encoding.',
+        input: [
+          { parameter: 'message', value: 'plainStringMessage' },
+          { parameter: 'signature', value: 'validSig' },
+          { parameter: 'publicKey', value: 'validPk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Invalid message type – a number is supplied as `options.message`; should throw a TypeError.',
+        input: [
+          { parameter: 'message', value: 12345 },
+          { parameter: 'signature', value: 'validSig' },
+          { parameter: 'publicKey', value: 'validPk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Signature of unsupported type – a number is supplied as `options.signature`; should throw a TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 98765 },
+          { parameter: 'publicKey', value: 'validPk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Signature is `null` – passes the undefined check but conversion fails; should throw a TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: null },
+          { parameter: 'publicKey', value: 'validPk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Public key of unsupported type – a number is supplied as `options.publicKey`; should throw a TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'validSig' },
+          { parameter: 'publicKey', value: 55555 }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Public key is `null` – conversion throws a TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'validSig' },
+          { parameter: 'publicKey', value: null }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Signature length too long – a 65‑byte signature triggers the length‑check TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'longSig' },
+          { parameter: 'publicKey', value: 'validPk' }
+        ],
+        expected: 'TypeError'
+      },
+      {
+        description: 'Public key length too long – a 33‑byte public key triggers the length‑check TypeError.',
+        input: [
+          { parameter: 'message', value: 'msg' },
+          { parameter: 'signature', value: 'validSig' },
+          { parameter: 'publicKey', value: 'longPk' }
+        ],
+        expected: 'TypeError'
+      }
+    ];
+
+    // -----------------------------------------------------------------
+    // Execute each case
+    // -----------------------------------------------------------------
+    cases.forEach(({ description, input, expected }) => {
+      // Build the options object expected by ed25519.verify
+      const opts = {};
+
+      input.forEach(({ parameter, value }) => {
+        // Resolve the placeholder to a concrete value (or use the literal if not a placeholder)
+        if (Object.prototype.hasOwnProperty.call(valueMap, value)) {
+          opts[parameter] = valueMap[value];
+        } else {
+          // literals such as numbers, null, or raw strings that are not placeholders
+          opts[parameter] = value;
+        }
       });
-    }, TypeError);
-  });
 
-  it('throws when signature length is not 64 bytes (63 bytes)', function () {
-    const sig63 = Buffer.alloc(63);
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: Buffer.alloc(0),
-        signature: sig63,
-        publicKey: keyPair.publicKey
-      });
-    }, /"options.signature" must have a byte length of 64/);
-  });
+      // For cases where we expect a boolean result, ensure string messages have an encoding.
+      if (expected === true || expected === false) {
+        if (typeof opts.message === 'string' && !opts.encoding) {
+          opts.encoding = 'utf8';
+        }
+      }
 
-  it('throws when publicKey length is not 32 bytes (31 bytes)', function () {
-    const pk31 = Buffer.alloc(31);
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: Buffer.alloc(0),
-        signature,
-        publicKey: pk31
-      });
-    }, /"options.publicKey" must have a byte length of 32/);
-  });
-
-  it('throws when neither message nor md is supplied', function () {
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        signature,
-        publicKey: keyPair.publicKey
-      });
-    }, /"options.message" or "options\.md" not specified/);
-  });
-
-  it('throws when signature is a number', function () {
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: Buffer.alloc(0),
-        signature: 123,
-        publicKey: keyPair.publicKey
-      });
-    }, TypeError);
-  });
-
-  it('throws when publicKey is a boolean', function () {
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: Buffer.alloc(0),
-        signature,
-        publicKey: true
-      });
-    }, TypeError);
-  });
-
-  it('throws when a string message is supplied without encoding', function () {
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: 'test',
-        signature,
-        publicKey: keyPair.publicKey
-      });
-    }, /"options\.encoding" must be "binary" or "utf8"/);
-  });
-
-  it('throws when message is an unsupported object', function () {
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: { foo: 'bar' },
-        signature,
-        publicKey: keyPair.publicKey
-      });
-    }, /"options.message" must be a node\.js Buffer/);
-  });
-
-  it('throws when signature is 65 bytes long', function () {
-    const sig65 = Buffer.alloc(65);
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: Buffer.alloc(0),
-        signature: sig65,
-        publicKey: keyPair.publicKey
-      });
-    }, /"options.signature" must have a byte length of 64/);
-  });
-
-  it('throws when publicKey is 33 bytes long', function () {
-    const pk33 = Buffer.alloc(33);
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message: Buffer.alloc(0),
-        signature,
-        publicKey: pk33
-      });
-    }, /"options.publicKey" must have a byte length of 32/);
-  });
-
-  it('accepts a Uint8Array as the message', function () {
-    const msgUint8 = new Uint8Array(testMsg);
-    const result = node_forge.ed25519.verify({
-      message: msgUint8,
-      signature: testSignature,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a Node.js Buffer as the message', function () {
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: testSignature,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a forge ByteBuffer as the message', function () {
-    const bb = new node_forge.util.ByteBuffer(testMsg);
-    const result = node_forge.ed25519.verify({
-      message: bb,
-      signature: testSignature,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('verifies a signature over an empty (zero‑length) message', function () {
-    const result = node_forge.ed25519.verify({
-      message: Buffer.alloc(0),
-      signature: emptySignature,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a binary string as the signature', function () {
-    const sigStr = toBinaryString(testSignature);
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: sigStr,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a Uint8Array as the signature', function () {
-    const sigUint8 = new Uint8Array(testSignature);
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: sigUint8,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a Node.js Buffer as the signature', function () {
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: testSignature,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a binary string as the public key', function () {
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: testSignature,
-      publicKey: pkStr
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a Uint8Array as the public key', function () {
-    const pkUint8 = new Uint8Array(keyPair.publicKey);
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: testSignature,
-      publicKey: pkUint8
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a Node.js Buffer as the public key', function () {
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: testSignature,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('accepts a forge ByteBuffer as the public key', function () {
-    const pkBB = new node_forge.util.ByteBuffer(keyPair.publicKey);
-    const result = node_forge.ed25519.verify({
-      message: testMsg,
-      signature: testSignature,
-      publicKey: pkBB
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('verifies a signature generated by the matching private key', function () {
-    const result = node_forge.ed25519.verify({
-      message,
-      signature,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, true);
-  });
-
-  it('returns false for a zero‑filled signature', function () {
-    const zeroSig = Buffer.alloc(node_forge.ed25519.constants.SIGN_BYTE_LENGTH, 0);
-    const result = node_forge.ed25519.verify({
-      message,
-      signature: zeroSig,
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, false);
-  });
-
-  it('returns false when the public key does not match the signing key', function () {
-    const randomPk = crypto.randomBytes(node_forge.ed25519.constants.PUBLIC_KEY_BYTE_LENGTH);
-    const result = node_forge.ed25519.verify({
-      message,
-      signature,
-      publicKey: randomPk
-    });
-    assert.strictEqual(result, false);
-  });
-
-  it('returns false when the signature is for a different message', function () {
-    const otherMsg = Buffer.from('A completely different message', 'utf8');
-    const result = node_forge.ed25519.verify({
-      message: otherMsg,
-      signature, // still the signature of the original `message`
-      publicKey: keyPair.publicKey
-    });
-    assert.strictEqual(result, false);
-  });
-
-  it('throws when publicKey is omitted (message present)', function () {
-    assert.throws(() => {
-      node_forge.ed25519.verify({
-        message,
-        signature
-        // publicKey missing
-      });
+      // Run the assertion based on the expected outcome
+      if (expected === true || expected === false) {
+        const result = node_forge.ed25519.verify(opts);
+        assert.strictEqual(
+          result,
+          expected,
+          `Unexpected verification result for case: "${description}"`
+        );
+      } else {
+        // Expected a TypeError (or any subclass)
+        assert.throws(
+          () => node_forge.ed25519.verify(opts),
+          TypeError,
+          `Expected TypeError for case: "${description}"`
+        );
+      }
     });
   });
 });

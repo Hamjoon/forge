@@ -2,66 +2,76 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.intValue', function () {
-  // No global setup required for these tests
-  before(function () { });
-  beforeEach(function () { });
-  afterEach(function () { });
-  after(function () { });
+  // No global resources to initialise
+  before(function () {});
 
-  it('should return 0 for a zero BigInteger', function () {
-    // Construct using a string to avoid the `nextBytes` issue when passing a raw number.
-    const bi = new node_forge.jsbn.BigInteger('0', 10);
-    assert.strictEqual(bi.intValue(), 0);
-  });
+  beforeEach(function () {});
 
-  it('should return the correct value for a small positive integer', function () {
+  afterEach(function () {});
+
+  after(function () {});
+
+  it('should return the integer value for a small positive number', function () {
     const bi = new node_forge.jsbn.BigInteger('123', 10);
     assert.strictEqual(bi.intValue(), 123);
   });
 
-  it('should return the correct value for a small negative integer', function () {
-    const bi = new node_forge.jsbn.BigInteger('-123', 10);
-    assert.strictEqual(bi.intValue(), -123);
+  it('should return 0 for the zero value', function () {
+    const bi = new node_forge.jsbn.BigInteger('0', 10);
+    assert.strictEqual(bi.intValue(), 0);
   });
 
-  it('should correctly handle values that span more than one digit (positive)', function () {
-    // 2^30 = 1073741824, which requires two internal digits with DB = 26 (in this library version)
-    const bi = new node_forge.jsbn.BigInteger('1073741824', 10);
-    assert.strictEqual(bi.intValue(), 1073741824);
-  });
-
-  it('should correctly handle values that span more than one digit (negative)', function () {
-    // -(2^30) = -1073741824
-    const bi = new node_forge.jsbn.BigInteger('-1073741824', 10);
-    assert.strictEqual(bi.intValue(), -1073741824);
-  });
-
-  it('should return the large negative overflow value for -1 (single‑digit negative)', function () {
-    // For -1 the library stores data[0] = 0, s = -1, t = 1.
-    // intValue() therefore returns data[0] - DV, where DV = 1 << DB.
-    const bi = new node_forge.jsbn.BigInteger('-1', 10);
-    const expected = -(1 << node_forge.jsbn.BigInteger.prototype.DB);
+  it('should return the signed representation for a negative single‑digit number', function () {
+    const bi = new node_forge.jsbn.BigInteger('-5', 10);
+    // According to the implementation: data[0] - DV
+    const expected = bi.data[0] - bi.DV;
     assert.strictEqual(bi.intValue(), expected);
   });
 
-  it('should return data[0] - DV for a negative sign with a single digit (t == 1)', function () {
-    // Start from a valid BigInteger and then manually tweak the internal fields.
-    const bi = new node_forge.jsbn.BigInteger('0', 10);
-    const DB = node_forge.jsbn.BigInteger.prototype.DB;
-    const DV = 1 << DB;
-    bi.t = 1;           // exactly one digit
-    bi.s = -1;          // negative sign
-    bi.data = [5];      // data[0] = 5
-    const expected = 5 - DV; // per the implementation: data[0] - DV
+  it('should return -1 when t == 0 and the sign is negative', function () {
+    // Create a “negative zero” representation manually
+    const bi = new node_forge.jsbn.BigInteger(null);
+    bi.s = -1; // negative sign
+    bi.t = 0;  // no digits
+    assert.strictEqual(bi.intValue(), -1);
+  });
+
+  it('should correctly truncate a large positive number to a signed 32‑bit integer', function () {
+    // Choose a value that needs more than one digit (DB is 28, so > 2^28)
+    const largePos = Math.pow(2, 30) + 12345; // 1073807369
+    const bi = new node_forge.jsbn.BigInteger(largePos.toString(), 10);
+    // intValue returns the low 32 bits as a signed int
+    const expected = largePos | 0; // JS truncates to signed 32‑bit
     assert.strictEqual(bi.intValue(), expected);
   });
 
-  it('should throw TypeError when internal data array is null (t == 1, s >= 0)', function () {
-    // Construct a valid BigInteger and then corrupt its internal array.
-    const bi = new node_forge.jsbn.BigInteger('0', 10);
-    bi.t = 1;   // one digit expected
-    bi.s = 0;   // non‑negative sign
-    bi.data = null; // corrupt the internal array
-    assert.throws(() => bi.intValue(), TypeError);
+  it('should correctly truncate a large negative number to a signed 32‑bit integer', function () {
+    const largeNeg = -(Math.pow(2, 30) + 12345); // -1073807369
+    const bi = new node_forge.jsbn.BigInteger(largeNeg.toString(), 10);
+    const expected = largeNeg | 0; // signed 32‑bit representation
+    assert.strictEqual(bi.intValue(), expected);
   });
+
+    it('should return data[0] - DV for a negative single‑digit number (custom data)', function () {
+        // Construct a BigInteger with: s < 0, t == 1, data[0] = 12345
+        const bi = new node_forge.jsbn.BigInteger(null);
+        bi.s = -1;               // negative sign
+        bi.t = 1;                // exactly one digit
+        bi.data[0] = 12345;      // arbitrary digit value
+        // DV = 1 << dbits; dbits is 28 in this environment, so DV = 268435456
+        const expected = bi.data[0] - bi.DV; // 12345 - 268435456 = -268423111
+        assert.strictEqual(bi.intValue(), expected);
+      });
+
+    it('should throw TypeError when called with null as this', function () {
+        // Directly invoking the prototype method with a null context should
+        // raise a TypeError because the implementation accesses `this.s`.
+        assert.throws(
+          () => {
+            node_forge.jsbn.BigInteger.prototype.intValue.call(null);
+          },
+          TypeError,
+          'Expected TypeError when calling intValue with null this'
+        );
+      });
 });

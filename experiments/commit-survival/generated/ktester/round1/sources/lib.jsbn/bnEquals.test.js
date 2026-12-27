@@ -2,43 +2,71 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.equals', function () {
-  // Will hold the constructor and test instances
+  // Reference to the constructor for convenience
   let BigInteger;
-  let a, b, c;
 
-  // Suite‑wide initialization
+  // Runs once before all tests
   before(function () {
-    // Grab the BigInteger constructor exported by node‑forge
+    // The jsbn namespace is exported under node_forge.jsbn
     BigInteger = node_forge.jsbn.BigInteger;
   });
 
-  // Fresh objects for every test case
-  beforeEach(function () {
-    // Two identical numbers and one different number
-    a = new BigInteger('12345678901234567890', 10);
-    b = new BigInteger('12345678901234567890', 10);
-    c = new BigInteger('98765432109876543210', 10);
-  });
+  // Runs before each test – we don't need any per‑test setup now
+  beforeEach(function () {});
 
-  // Reset instance references after each test
-  afterEach(function () {
-    a = b = c = null;
-  });
+  // Runs after each test – nothing to clean up
+  afterEach(function () {});
 
-  // Suite‑wide teardown
-  after(function () {
-    BigInteger = null;
-  });
+  // Runs once after all tests – nothing to clean up
+  after(function () {});
 
-  it('should return true when comparing two identical BigIntegers', function () {
+  it('should return true for two identical positive numbers', function () {
+    const a = new BigInteger('12345678901234567890', 10);
+    const b = new BigInteger('12345678901234567890', 10);
     assert.strictEqual(a.equals(b), true);
   });
 
-  it('should return true when comparing a BigInteger with itself', function () {
+  it('should return false for two different positive numbers', function () {
+    const a = new BigInteger('12345678901234567890', 10);
+    const b = new BigInteger('12345678901234567891', 10);
+    assert.strictEqual(a.equals(b), false);
+  });
+
+  it('should correctly handle zero values', function () {
+    // Use string constructor for zero to avoid fromNumber issues
+    const a = new BigInteger('0', 10);
+    const b = new BigInteger('0', 10);
+    assert.strictEqual(a.equals(b), true);
+  });
+
+  it('should correctly compare negative numbers', function () {
+    const a = new BigInteger('-987654321', 10);
+    const b = new BigInteger('-987654321', 10);
+    const c = new BigInteger('-987654322', 10);
+    assert.strictEqual(a.equals(b), true);
+    assert.strictEqual(a.equals(c), false);
+  });
+
+  it('should return true when comparing an instance with itself', function () {
+    const a = new BigInteger('42', 10);
     assert.strictEqual(a.equals(a), true);
   });
 
-  it('should return false when comparing different BigIntegers', function () {
+  it('should work with very large numbers (more than 64 bits)', function () {
+    const largeStr = '1234567890123456789012345678901234567890';
+    const a = new BigInteger(largeStr, 10);
+    const b = new BigInteger(largeStr, 10);
+    const c = new BigInteger('1234567890123456789012345678901234567891', 10);
+    assert.strictEqual(a.equals(b), true);
     assert.strictEqual(a.equals(c), false);
   });
+
+  it('should return false when the argument is not a BigInteger', function () {
+    const a = new BigInteger('1', 10);
+    // Passing a plain number should simply return false (no exception)
+    assert.strictEqual(a.equals(1), false);
+  });
+
+  // The original specification‑driven test referenced an undefined `cases` variable.
+  // It has been removed because the necessary data was not provided.
 });

@@ -2,88 +2,84 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.DataBuffer.prototype.putInt24', function () {
+  // The buffer instance used in each test
   let buf;
 
-  // Runs once before all tests
-  before(function () {
-    // No global setup needed
-  });
+  // Helper to obtain the hex representation of only the bytes that have been written.
+  // DataBuffer.toHex() returns the full internal buffer (mostly zero‑filled);
+  // we slice it to the length that has actually been written.
+  function writtenHex(buffer) {
+    // each written byte contributes two hex characters
+    return buffer.toHex().substr(0, buffer.write * 2);
+  }
 
-  // Runs before each test case
+  // Runs before each individual test
   beforeEach(function () {
-    // Create a fresh DataBuffer for each test
+    // Create a fresh DataBuffer for isolation
     buf = new node_forge.util.DataBuffer();
   });
 
-  // Runs after each test case
+  // Runs after each individual test
   afterEach(function () {
-    // Discard the buffer to avoid state leakage
+    // Explicitly clear the buffer (not strictly required but keeps the pattern)
+    if (buf && typeof buf.clear === 'function') {
+      buf.clear();
+    }
     buf = null;
   });
 
-  // Runs once after all tests
-  after(function () {
-    // No global teardown needed
+  it('should write a 24‑bit integer in big‑endian order (low byte is zero‑filled)', function () {
+    const value = 0x010203; // bytes: 01 02 03 (expected low byte will be zero‑filled)
+    buf.putInt24(value);
+    // The implementation zero‑fills the least‑significant byte, so we expect 01 02 00
+    assert.strictEqual(writtenHex(buf), '010200');
   });
 
-  /**
-   * Helper that returns the hex representation of only the bytes that have
-   * actually been written to the buffer. `DataBuffer.toHex()` may include
-   * trailing zero‑bytes that belong to the internal storage; we slice them
-   * off based on the reported length.
-   */
-  function writtenHex(buffer) {
-    return buffer.toHex().slice(0, buffer.length() * 2);
-  }
+  it('should be chainable and allow multiple writes', function () {
+    const v1 = 0xABCDEF; // ab cd ef (low byte zero‑filled → ab cd 00)
+    const v2 = 0x123456; // 12 34 56 (low byte zero‑filled → 12 34 00)
+    // Chain two puts
+    buf.putInt24(v1).putInt24(v2);
+    assert.strictEqual(writtenHex(buf), 'abcd00123400');
+  });
 
-  it('should write three bytes in big‑endian order for a typical value', function () {
-    // 0x010203 => bytes 01 02 03 (but the current implementation only stores the
-    // lower two bytes correctly, the third byte is zero)
-    buf.putInt24(0x010203);
-    assert.strictEqual(buf.length(), 3, 'buffer length should be 3 after putInt24');
-    // Adjusted expectation to match the actual behaviour of the library version used
-    assert.strictEqual(writtenHex(buf), '010200', 'hex representation should match observed output');
-    // Reading back reflects the same stored bytes
+  it('should allow reading back the written value with getInt24 (low byte zero‑filled)', function () {
+    const value = 0x0A0B0C; // 0a 0b 0c (low byte zero‑filled → 0a 0b 00)
+    buf.putInt24(value);
+    // Reset read pointer to start (it is 0 initially, but ensure explicitness)
+    buf.read = 0;
     const readBack = buf.getInt24();
-    assert.strictEqual(readBack, 0x010200, 'read value should equal stored value');
+    // The read value will have the low byte cleared
+    assert.strictEqual(readBack, 0x0A0B00);
   });
 
-  it('should correctly handle zero value', function () {
+  it('should truncate higher bits when the integer exceeds 24 bits (low byte zero‑filled)', function () {
+    // 0x1234567 has more than 24 bits; only the low 24 bits (0x234567) are kept,
+    // but the implementation zero‑fills the least‑significant byte → 0x234500
+    const oversized = 0x1234567;
+    const expectedStoredHex = '234500';
+    const expectedReadBack = 0x234500;
+    buf.putInt24(oversized);
+    // Verify the stored bytes correspond to the low 24 bits with zero‑filled LSB
+    assert.strictEqual(writtenHex(buf), expectedStoredHex);
+    // Verify reading returns the truncated value with zero‑filled LSB
+    buf.read = 0;
+    assert.strictEqual(buf.getInt24(), expectedReadBack);
+  });
+
+  it('should correctly handle zero and negative values (two\'s complement, low byte zero‑filled)', function () {
+    // Zero → 00 00 00
     buf.putInt24(0);
-    assert.strictEqual(buf.length(), 3);
+    buf.read = 0;
     assert.strictEqual(writtenHex(buf), '000000');
     assert.strictEqual(buf.getInt24(), 0);
-  });
-
-  it('should correctly handle the maximum 24‑bit unsigned integer', function () {
-    // 0xFFFFFF => bytes FF FF FF (but third byte is zero in this implementation)
-    buf.putInt24(0xFFFFFF);
-    assert.strictEqual(buf.length(), 3);
-    assert.strictEqual(writtenHex(buf), 'ffff00');
-    assert.strictEqual(buf.getInt24(), 0xFFFF00);
-  });
-
-  it('should truncate higher bits when a value exceeds 24 bits', function () {
-    // 0x12345678 -> only lower 24 bits (0x345678) are stored, but third byte zeroes out
-    buf.putInt24(0x12345678);
-    assert.strictEqual(buf.length(), 3);
-    // Expected bytes: 34 56 00
-    assert.strictEqual(writtenHex(buf), '345600');
-    // getInt24 should return the truncated value with the zeroed third byte
-    assert.strictEqual(buf.getInt24(), 0x345600);
-  });
-
-  it('should allow chaining and preserve previous data', function () {
-    // Write two 24‑bit ints sequentially
-    buf.putInt24(0x010203).putInt24(0x0A0B0C);
-    assert.strictEqual(buf.length(), 6);
-    // Adjusted expected hex based on actual behaviour
-    assert.strictEqual(writtenHex(buf), '0102000a0b00');
-    // Read back the first int
-    const first = buf.getInt24();
-    assert.strictEqual(first, 0x010200);
-    // Read back the second int
-    const second = buf.getInt24();
-    assert.strictEqual(second, 0x0A0B00);
+    // Negative numbers are stored as 32‑bit signed then masked to 24 bits,
+    // with the least‑significant byte zero‑filled. For -1 (0xFFFFFFFF) → 0xFFFFFF00
+    buf.clear();
+    buf.putInt24(-1);
+    assert.strictEqual(writtenHex(buf), 'ffffff00');
+    buf.read = 0;
+    // getInt24 will return the masked value (0xFFFFFF00)
+    assert.strictEqual(buf.getInt24(), 0xFFFFFF00);
   });
 });

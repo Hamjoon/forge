@@ -2,169 +2,143 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('des.Algorithm.prototype.initialize', function () {
-  let Algorithm; // constructor reference
-  let alg;      // instance used in each test
+  // Hold the algorithm instance for each test
+  let desAlg;
+  let tripleDesAlg;
 
-  // Runs once before all tests
-  before(function () {
-    // Grab the constructor that the package exposes
-    Algorithm = node_forge.des.Algorithm;
-    // sanity check – the constructor must exist
-    assert.ok(typeof Algorithm === 'function', 'Algorithm constructor should be available');
-  });
+  // Helper keys
+  const key8 = '01234567';                     // 8‑byte (64‑bit) key
+  const key16 = '0123456701234567';            // 16‑byte (128‑bit) key
+  const key24 = '012345670123456701234567';   // 24‑byte (192‑bit) key
 
-  // Runs before each individual test
   beforeEach(function () {
-    // Create a fresh DES algorithm object (mode is irrelevant for initialize)
-    // Use ECB mode just to keep it simple.
-    alg = new Algorithm('DES-ECB', node_forge.cipher.modes.ecb);
-    // Ensure a clean state
-    assert.strictEqual(alg._init, false);
-    assert.strictEqual(alg._keys, undefined);
+    // Create a fresh DES algorithm instance (single DES)
+    desAlg = new node_forge.des.Algorithm('DES-CBC', node_forge.cipher.modes.cbc);
+    // Create a fresh 3DES algorithm instance (triple DES)
+    tripleDesAlg = new node_forge.des.Algorithm('3DES-CBC', node_forge.cipher.modes.cbc);
   });
 
-  // Runs after each test
   afterEach(function () {
-    // Drop references – helps the GC and guarantees no cross‑test leakage
-    alg = null;
+    desAlg = null;
+    tripleDesAlg = null;
   });
 
-  // Runs once after all tests
-  after(function () {
-    Algorithm = null;
+  it('should expand a valid single‑DES key and set _init flag', function () {
+    desAlg.initialize({key: key8});
+
+    assert.strictEqual(desAlg._init, true, '_init should be true after init');
+    assert.ok(Array.isArray(desAlg._keys), '_keys should be an array');
+    // Single DES creates 32 sub‑keys (16 rounds * 2)
+    assert.strictEqual(desAlg._keys.length, 32, 'single DES should have 32 sub‑keys');
+
+    // Re‑initialising must be a no‑op and must not throw
+    assert.doesNotThrow(() => {
+      desAlg.initialize({key: key8});
+    });
+    assert.strictEqual(desAlg._init, true, '_init should stay true');
+    assert.strictEqual(desAlg._keys.length, 32, 'sub‑key count should stay the same');
   });
 
-  it('should expand a valid 8‑byte DES key and set internal state', function () {
-    // 8‑byte key (64‑bit). Use a simple ASCII string – node-forge treats it as binary.
-    const key = '12345678';
-    alg.initialize({key: key, decrypt: false});
+  it('should expand a valid triple‑DES key and set _init flag', function () {
+    tripleDesAlg.initialize({key: key24});
 
-    // After initialization, the flag must be true and keys must be an array.
-    assert.strictEqual(alg._init, true);
-    assert.ok(Array.isArray(alg._keys), 'Keys should be stored in an array');
-
-    // For single DES we expect 32 sub‑keys (16 rounds × 2 entries per round)
-    assert.strictEqual(alg._keys.length, 32);
+    assert.strictEqual(tripleDesAlg._init, true, '_init should be true after init');
+    assert.ok(Array.isArray(tripleDesAlg._keys), '_keys should be an array');
+    // Triple DES creates 96 sub‑keys (3 * 16 rounds * 2)
+    assert.strictEqual(tripleDesAlg._keys.length, 96, 'triple DES should have 96 sub‑keys');
   });
 
-  it('should expand a valid 24‑byte 3DES key and set internal state', function () {
-    // 24‑byte key (192‑bit) for Triple‑DES
-    const key = '12345678ABCDEFGH12345678'; // 24 characters
-    // Use the 3DES algorithm name so the code path that checks key length runs
-    const tripleAlg = new Algorithm('3DES-CBC', node_forge.cipher.modes.cbc);
-    tripleAlg.initialize({key: key, decrypt: true});
-
-    assert.strictEqual(tripleAlg._init, true);
-    assert.ok(Array.isArray(tripleAlg._keys));
-    // Triple‑DES expands to 96 sub‑keys (3 × 32)
-    assert.strictEqual(tripleAlg._keys.length, 96);
-  });
-
-  it('should throw when a 3DES key is not exactly 24 bytes', function () {
-    // 16‑byte key – invalid for 3DES
-    const badKey = '12345678ABCDEFGH';
-    const tripleAlg = new Algorithm('3DES-ECB', node_forge.cipher.modes.ecb);
+  it('should throw an error for invalid triple‑DES key size', function () {
+    // Using an 8‑byte key with a 3DES algorithm should trigger the size check
     assert.throws(() => {
-      tripleAlg.initialize({key: badKey, decrypt: false});
-    }, /Invalid Triple-DES key size/);
-    // State must remain uninitialized
-    assert.strictEqual(tripleAlg._init, false);
-    assert.strictEqual(tripleAlg._keys, undefined);
+      tripleDesAlg.initialize({key: key8});
+    }, /Invalid Triple-DES key size/, 'expected error for wrong 3DES key length');
   });
 
-  it('should be a no‑op when called multiple times on the same instance', function () {
-    const key = '12345678';
-    alg.initialize({key: key});
-    const firstKeys = alg._keys.slice(); // copy reference data
-    const firstInit = alg._init;
+  it('should return early when already initialised (single DES)', function () {
+    desAlg._init = true;
+    const dummyKeys = [1, 2, 3];
+    desAlg._keys = dummyKeys;
 
-    // Call again with a different key – should be ignored
-    const otherKey = 'ABCDEFGH';
-    alg.initialize({key: otherKey});
-
-    // Internal state must be unchanged
-    assert.strictEqual(alg._init, firstInit);
-    assert.deepStrictEqual(alg._keys, firstKeys);
+    assert.doesNotThrow(() => desAlg.initialize({key: key8}));
+    assert.strictEqual(desAlg._init, true, '_init stays true');
+    assert.strictEqual(desAlg._keys, dummyKeys, '_keys reference unchanged');
   });
 
-    it('initialize – already initialized (early return)', function () {
-        // Manually mark the instance as initialized.
-        alg._init = true;
-        alg._keys = [0xdeadbeef]; // dummy key schedule
-    
-        // Calling initialize again must not touch the internal state.
-        alg.initialize({key: 'deadbeefdeadbeef'});
-        assert.strictEqual(alg._init, true);
-        assert.deepStrictEqual(alg._keys, [0xdeadbeef]);
-      });
+  it('should return early when already initialised (triple DES)', function () {
+    tripleDesAlg._init = true;
+    const dummyKeys = [1, 2, 3];
+    tripleDesAlg._keys = dummyKeys;
 
-    it('initialize – non‑3DES algorithm with oversized key (no validation)', function () {
-        // 16‑byte key (128‑bit) for a regular DES algorithm.
-        const hexKey = '00112233445566778899aabbccddeeff';
-        const binaryKey = node_forge.util.hexToBytes(hexKey);
-        alg.initialize({key: binaryKey});
-    
-        // Since the algorithm name does NOT start with "3DES", the size check is skipped.
-        // The key length > 8 forces three iterations → 96 sub‑keys.
-        assert.strictEqual(alg._init, true);
-        assert.ok(Array.isArray(alg._keys));
-        assert.strictEqual(alg._keys.length, 96);
-      });
+    assert.doesNotThrow(() => tripleDesAlg.initialize({key: key24}));
+    assert.strictEqual(tripleDesAlg._init, true);
+    assert.strictEqual(tripleDesAlg._keys, dummyKeys);
+  });
 
-    it('initialize – missing key option (error path)', function () {
-        // No `key` property supplied – should raise an exception.
-        assert.throws(() => {
-          alg.initialize({});
-        });
-        // The instance must stay uninitialized.
-        assert.strictEqual(alg._init, false);
-        assert.strictEqual(alg._keys, undefined);
-      });
+  it('single DES with a 16‑byte key should produce a triple‑DES schedule (96 sub‑keys)', function () {
+    desAlg.initialize({key: key16});
 
-    it('initialize – key provided as ByteBuffer object', function () {
-        // Create a ByteBuffer containing 8 bytes.
-        const hexKey = '0011223344556677';
-        const bb = node_forge.util.createBuffer(node_forge.util.hexToBytes(hexKey));
-    
-        alg.initialize({key: bb});
-        assert.strictEqual(alg._init, true);
-        assert.ok(Array.isArray(alg._keys));
-        assert.strictEqual(alg._keys.length, 32);
-      });
+    assert.strictEqual(desAlg._init, true);
+    assert.ok(Array.isArray(desAlg._keys));
+    assert.strictEqual(desAlg._keys.length, 96, 'key >8 bytes yields 96 sub‑keys');
+  });
 
-    it('initialize – algorithm name contains "3DES" but does not start with it', function () {
-        const weirdAlg = new Algorithm('X3DES-ECB', node_forge.cipher.modes.ecb);
-        const key = '12345678'; // 8‑byte ASCII key
-        weirdAlg.initialize({key: key});
-    
-        // The check `indexOf('3DES') === 0` fails, so this is treated as normal DES.
-        assert.strictEqual(weirdAlg._init, true);
-        assert.ok(Array.isArray(weirdAlg._keys));
-        assert.strictEqual(weirdAlg._keys.length, 32);
-      });
+  it('non‑3DES name with a 24‑byte key should also produce 96 sub‑keys', function () {
+    const customAlg = new node_forge.des.Algorithm('DES-XYZ', node_forge.cipher.modes.cbc);
+    customAlg.initialize({key: key24});
 
-    it('initialize – 3DES with Uint8Array key (successful expansion)', function () {
-        // Build a Uint8Array with values 0x00 … 0x17 (24 bytes).
-        const uint8 = new Uint8Array(24);
-        for (let i = 0; i < 24; ++i) {
-          uint8[i] = i;
-        }
-    
-        const tripleAlg = new Algorithm('3DES-CTR', node_forge.cipher.modes.ctr);
-        tripleAlg.initialize({key: uint8});
-    
-        assert.strictEqual(tripleAlg._init, true);
-        assert.ok(Array.isArray(tripleAlg._keys));
-        // 3DES → 96 sub‑keys.
-        assert.strictEqual(tripleAlg._keys.length, 96);
-      });
+    assert.strictEqual(customAlg._init, true);
+    assert.ok(Array.isArray(customAlg._keys));
+    assert.strictEqual(customAlg._keys.length, 96);
+  });
 
-    it('initialize – single‑DES with empty key string (error path)', function () {
-        // Empty string yields a zero‑length buffer; key expansion should fail.
-        assert.throws(() => {
-          alg.initialize({key: ''});
-        });
-        assert.strictEqual(alg._init, false);
-        assert.strictEqual(alg._keys, undefined);
-      });
+  it('decrypt flag is ignored during initialisation (single DES)', function () {
+    desAlg.initialize({key: key8, decrypt: true});
+
+    assert.strictEqual(desAlg._init, true);
+    assert.ok(Array.isArray(desAlg._keys));
+    assert.strictEqual(desAlg._keys.length, 32);
+  });
+
+  it('should throw TypeError when options is null', function () {
+    assert.throws(() => {
+      desAlg.initialize(null);
+    }, /cannot read property 'key' of null|TypeError/, 'expected TypeError for null options');
+  });
+
+  it('should throw Invalid Triple-DES key size error when key is missing (3DES)', function () {
+    assert.throws(() => {
+      tripleDesAlg.initialize({});
+    }, /Invalid Triple-DES key size/, 'expected error for missing key');
+  });
+
+  it('should throw Invalid Triple-DES key size error when key is empty string (3DES)', function () {
+    assert.throws(() => {
+      tripleDesAlg.initialize({key: ''});
+    }, /Invalid Triple-DES key size/, 'expected error for empty key');
+  });
+
+  it('should not throw when key is a number (treated as string)', function () {
+    assert.doesNotThrow(() => {
+      desAlg.initialize({key: 12345678});
+    });
+    // The numeric key is coerced to a string of length 8, so we expect 32 sub‑keys
+    assert.strictEqual(desAlg._keys.length, 32);
+  });
+
+  it('should not throw when key is an object (coerced to string)', function () {
+    assert.doesNotThrow(() => {
+      desAlg.initialize({key: {foo: 'bar'}});
+    });
+    // The object is coerced to "[object Object]" (15 chars) → triple‑DES schedule
+    assert.ok(Array.isArray(desAlg._keys));
+    assert.strictEqual(desAlg._keys.length, 96);
+  });
+
+  it('should throw TypeError when algorithm name is not a string', function () {
+    const badAlg = new node_forge.des.Algorithm(null, node_forge.cipher.modes.cbc);
+    assert.throws(() => {
+      badAlg.initialize({key: key8});
+    }, /indexOf is not a function|TypeError/, 'expected TypeError for invalid name');
+  });
 });

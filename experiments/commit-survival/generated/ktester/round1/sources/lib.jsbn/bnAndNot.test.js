@@ -2,85 +2,207 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('jsbn.BigInteger.prototype.andNot', function () {
-  // Variables that will hold the BigInteger instances for each test
-  let a, b;
+  // Variables that will be used in the individual test cases
+  let a, b, result;
 
-  // No global initialization needed for this library
+  // Runs once before the entire suite
   before(function () {
-    // Ensure the jsbn namespace is loaded (node-forge does this automatically)
+    // No global setup required at the moment
   });
 
-  // Create fresh BigInteger objects before each test case
+  // Runs before each test case – create fresh BigInteger instances
   beforeEach(function () {
-    // a and b will be (re)assigned in each test as needed
-    a = null;
-    b = null;
+    // Example values; they can be changed in the actual tests
+    a = new node_forge.jsbn.BigInteger('f0f0', 16); // 0b1111000011110000
+    b = new node_forge.jsbn.BigInteger('0ff0', 16); // 0b0000111111110000
+    result = null;
   });
 
-  // Clean up references after each test
+  // Runs after each test case – clean up references
   afterEach(function () {
-    a = null;
-    b = null;
+    a = b = result = null;
   });
 
+  // Runs once after the entire suite
   after(function () {
-    // Nothing to clean up globally
+    // No global teardown required at the moment
   });
 
-  it('should compute a & ~b for positive numbers', function () {
-    // 12 (1100) and 10 (1010)
-    a = new node_forge.jsbn.BigInteger('12');
-    b = new node_forge.jsbn.BigInteger('10');
-    const result = a.andNot(b);
-    // Expected: 4 (0100)
-    assert.strictEqual(result.toString(10), '4');
+    it('should return the correct result for a variety of inputs', function () {
+        const cases = [
+          {
+            "input": [
+              { "parameter": "x", "value": "0" },
+              { "parameter": "a", "value": "12345" }
+            ],
+            "expected": "0",
+            "description": "Zero AND NOT any positive number should yield zero."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "12345" },
+              { "parameter": "a", "value": "0" }
+            ],
+            "expected": "12345",
+            "description": "Any positive number AND NOT zero should return the original number."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "6" },
+              { "parameter": "a", "value": "3" }
+            ],
+            "expected": "4",
+            "description": "Simple positive case: 6 (110₂) & ~3 (…100₂) = 4 (100₂)."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "-5" },
+              { "parameter": "a", "value": "3" }
+            ],
+            "expected": "-8",
+            "description": "Negative x AND NOT positive a: -5 & ~3 = -5 & -4 = -8."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "5" },
+              { "parameter": "a", "value": "-3" }
+            ],
+            "expected": "0",
+            "description": "Positive x AND NOT negative a: 5 & ~(-3) = 5 & 2 = 0."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "-5" },
+              { "parameter": "a", "value": "-3" }
+            ],
+            "expected": "2",
+            "description": "Both operands negative: -5 & ~(-3) = -5 & 2 = 2."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "-1" },
+              { "parameter": "a", "value": "0" }
+            ],
+            "expected": "-1",
+            "description": "All‑bits‑set value AND NOT zero should stay -1."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "-1" },
+              { "parameter": "a", "value": "-1" }
+            ],
+            "expected": "0",
+            "description": "-1 AND NOT -1 yields zero because ~(-1) = 0."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "300000000" },
+              { "parameter": "a", "value": "100000000" }
+            ],
+            "expected": "268435968",
+            "description": "Large numbers crossing internal digit boundary (dbits=28)."
+          }
+        ];
+    
+        cases.forEach(({ input, expected, description }) => {
+          const xVal = input.find(p => p.parameter === 'x').value;
+          const aVal = input.find(p => p.parameter === 'a').value;
+    
+          const x = new node_forge.jsbn.BigInteger(xVal, 10);
+          const a = new node_forge.jsbn.BigInteger(aVal, 10);
+    
+          const res = x.andNot(a);
+          assert.strictEqual(
+            res.toString(10),
+            expected,
+            `Failed: ${description} (x=${xVal}, a=${aVal})`
+          );
+        });
+      });
 
-    // Ensure original operands are unchanged
-    assert.strictEqual(a.toString(10), '12');
-    assert.strictEqual(b.toString(10), '10');
-  });
-
-  it('should return the original number when b is zero', function () {
-    a = new node_forge.jsbn.BigInteger('12345');
-    b = new node_forge.jsbn.BigInteger('0');
-    const result = a.andNot(b);
-    assert.strictEqual(result.toString(10), '12345');
-    // originals unchanged
-    assert.strictEqual(a.toString(10), '12345');
-    assert.strictEqual(b.toString(10), '0');
-  });
-
-  it('should handle negative numbers correctly (two\'s complement semantics)', function () {
-    // -1 has all bits set; -1 & ~5 should equal -6
-    a = new node_forge.jsbn.BigInteger('-1');
-    b = new node_forge.jsbn.BigInteger('5');
-    const result = a.andNot(b);
-    // -6 in decimal
-    assert.strictEqual(result.toString(10), '-6');
-
-    // Verify that a and b are unchanged
-    assert.strictEqual(a.toString(10), '-1');
-    assert.strictEqual(b.toString(10), '5');
-  });
-
-  it('should work when both operands are negative', function () {
-    // Example: -12 (…11110100) and -10 (…11110110)
-    // Compute manually: -12 & ~(-10) = -12 & 9 = 0
-    a = new node_forge.jsbn.BigInteger('-12');
-    b = new node_forge.jsbn.BigInteger('-10');
-    const result = a.andNot(b);
-    // Expected result is 0 (see reasoning above)
-    assert.strictEqual(result.toString(10), '0');
-
-    // originals unchanged
-    assert.strictEqual(a.toString(10), '-12');
-    assert.strictEqual(b.toString(10), '-10');
-  });
-
-  it('should return zero when a is zero regardless of b', function () {
-    a = new node_forge.jsbn.BigInteger('0');
-    b = new node_forge.jsbn.BigInteger('987654321');
-    const result = a.andNot(b);
-    assert.strictEqual(result.toString(10), '0');
-  });
+    it('should throw TypeError when called with invalid arguments', function () {
+        const cases = [
+          {
+            "input": [
+              { "parameter": "x", "value": "new BigInteger(\"123\")" },
+              { "parameter": "a", "value": "null" }
+            ],
+            "expected": "TypeError",
+            "description": "Argument `a` is `null`; `bitwiseTo` tries to read `a.t` and throws a TypeError."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "new BigInteger(\"123\")" },
+              { "parameter": "a", "value": "undefined" }
+            ],
+            "expected": "TypeError",
+            "description": "`a` is `undefined`; accessing `a.t` inside `bitwiseTo` results in a TypeError."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "new BigInteger(\"123\")" },
+              { "parameter": "a", "value": "5" }
+            ],
+            "expected": "TypeError",
+            "description": "`a` is a primitive number; `bitwiseTo` expects a BigInteger and fails when reading `a.t`."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "new BigInteger(\"123\")" },
+              { "parameter": "a", "value": "\"notABigInt\"" }
+            ],
+            "expected": "TypeError",
+            "description": "`a` is a string; the method attempts to access `a.t` and throws a TypeError."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "null" },
+              { "parameter": "a", "value": "new BigInteger(\"123\")" }
+            ],
+            "expected": "TypeError",
+            "description": "`this` is `null`; calling `bnAndNot` with a non‑object `this` causes a TypeError."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "undefined" },
+              { "parameter": "a", "value": "new BigInteger(\"123\")" }
+            ],
+            "expected": "TypeError",
+            "description": "`this` is `undefined`; the internal call to `this.bitwiseTo` throws a TypeError."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "new BigInteger(null)" },
+              { "parameter": "a", "value": "new BigInteger(\"123\")" }
+            ],
+            "expected": "TypeError",
+            "description": "`x` is a malformed BigInteger (constructed with `null`), missing internal fields like `t`; `bitwiseTo` throws a TypeError."
+          },
+          {
+            "input": [
+              { "parameter": "x", "value": "new BigInteger(\"123\")" },
+              { "parameter": "a", "value": "new BigInteger(null)" }
+            ],
+            "expected": "TypeError",
+            "description": "`a` is a malformed BigInteger (constructed with `null`); accessing `a.t` inside `bitwiseTo` raises a TypeError."
+          }
+        ];
+    
+        cases.forEach(({ input, expected, description }) => {
+          const xSpec = input.find(p => p.parameter === 'x').value;
+          const aSpec = input.find(p => p.parameter === 'a').value;
+    
+          const x = createOperand(xSpec);
+          const a = createOperand(aSpec);
+    
+          assert.throws(
+            () => {
+              // Use `call` so the method is invoked even when `x` is null/undefined.
+              node_forge.jsbn.BigInteger.prototype.andNot.call(x, a);
+            },
+            TypeError,
+            `Failed: ${description}`
+          );
+        });
+      });
 });

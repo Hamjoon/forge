@@ -1,167 +1,268 @@
 const assert = require('assert');
-const forge = require('node-forge');
+const node_forge = require('node-forge');
+
+/**
+ * Helper to convert a hex string (optionally prefixed with "0x") to a
+ * forge byte string.
+ *
+ * node-forge provides util.hexToBytes which expects a plain hex string
+ * without the "0x" prefix.
+ */
+function hexToBytes(hex) {
+  // Strip optional "0x" prefix and any surrounding whitespace
+  const cleanHex = (hex || '').replace(/^0x/, '').trim();
+  return node_forge.util.hexToBytes(cleanHex);
+}
+
+/* -------------------------------------------------------------------------
+ * Global variables used to restore spied‑on methods after each test.
+ * ------------------------------------------------------------------------- */
+let originalCreateDecipher = null;
+let originalCreateCipher = null;
 
 describe('aes.startDecrypting', function () {
-  // Sample data used across tests
-  const key = '0123456789abcdef'; // 16‑byte key (AES‑128)
-  const iv = 'fedcba9876543210'; // 16‑byte IV
-  const plaintext = 'The quick brown fox jumps over the lazy dog.';
+  before(function () {});
+  beforeEach(function () {});
+  afterEach(function () {
+    // Restore any spied‑on methods to avoid cross‑test contamination
+    if (originalCreateDecipher) {
+      node_forge.cipher.createDecipher = originalCreateDecipher;
+      originalCreateDecipher = null;
+    }
+    if (originalCreateCipher) {
+      node_forge.cipher.createCipher = originalCreateCipher;
+      originalCreateCipher = null;
+    }
+  });
+  after(function () {});
 
-  // Helper to encrypt data using the modern API (forge.cipher)
-  function encrypt(data) {
-    const cipher = forge.cipher.createCipher('AES-CBC', key);
-    cipher.start({ iv: iv });
-    cipher.update(forge.util.createBuffer(data));
-    cipher.finish();
-    return cipher.output.getBytes();
-  }
+  it('should decrypt data encrypted with the modern API', function () {
+    // ----- Arrange ---------------------------------------------------------
+    const key = node_forge.random.getBytesSync(16);
+    const iv = node_forge.random.getBytesSync(16);
+    const plaintext = 'The quick brown fox jumps over the lazy dog';
+    const plainBuf = node_forge.util.createBuffer(plaintext, 'utf8');
 
-  // Helper to decrypt data using the deprecated startDecrypting API
-  function decrypt(encrypted) {
-    // startDecrypting returns a cipher object compatible with the modern API
-    const decipher = forge.aes.startDecrypting(key, iv);
-    decipher.start(iv);
-    decipher.update(forge.util.createBuffer(encrypted));
-    decipher.finish();
-    return decipher.output.getBytes();
-  }
+    // ----- Act: encrypt with the modern API ---------------------------------
+    const encryptCipher = node_forge.cipher.createCipher('AES-CBC', key);
+    encryptCipher.start({ iv: iv });
+    encryptCipher.update(plainBuf);
+    encryptCipher.finish();
+    const encryptedBytes = encryptCipher.output.getBytes();
 
-  it('should correctly decrypt data encrypted with the modern API', function () {
-    const encrypted = encrypt(plaintext);
-    const decrypted = decrypt(encrypted);
+    // ----- Act: decrypt with the deprecated startDecrypting -----------------
+    const decryptCipher = node_forge.aes.startDecrypting(key, iv, null, 'CBC');
+    decryptCipher.update(node_forge.util.createBuffer(encryptedBytes));
+    decryptCipher.finish();
+    const decrypted = decryptCipher.output.getBytes();
+
+    // ----- Assert -----------------------------------------------------------
     assert.strictEqual(decrypted, plaintext);
+    assert.ok(decryptCipher.output, 'cipher should have an output buffer');
+    assert.strictEqual(typeof decryptCipher.update, 'function');
+    assert.strictEqual(typeof decryptCipher.finish, 'function');
   });
 
-  it('should produce a cipher object with the expected properties', function () {
-    const decipher = forge.aes.startDecrypting(key, iv);
-    assert.ok(decipher);
-    assert.strictEqual(typeof decipher.start, 'function');
-    assert.strictEqual(typeof decipher.update, 'function');
-    assert.strictEqual(typeof decipher.finish, 'function');
-    // Ensure the mode is CBC by default (as startDecrypting defaults to CBC)
-    assert.strictEqual(decipher.mode.name, 'CBC');
+  it('basic flow with default mode (CBC)', function () {
+    // Arrange
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const iv = hexToBytes('0x0102030405060708090a0b0c0d0e0f10');
+
+    // Spy on createDecipher
+    const calls = [];
+    originalCreateDecipher = node_forge.cipher.createDecipher;
+    node_forge.cipher.createDecipher = function (algorithm, suppliedKey) {
+      calls.push({ algorithm, suppliedKey });
+      // return a minimal mock cipher
+      return {
+        start: function (ivArg, options) {
+          // node-forge passes a single options object (containing iv & output)
+          // but older versions passed (iv, options). Handle both.
+          if (options === undefined) {
+            // single‑argument form
+            this._startedOptions = ivArg || {};
+            this._startedIv = this._startedOptions.iv;
+          } else {
+            // two‑argument form
+            this._startedIv = ivArg;
+            this._startedOptions = options || {};
+          }
+        },
+        update: function () {},
+        finish: function () {}
+      };
+    };
+
+    // Act
+    const cipher = node_forge.aes.startDecrypting(key, iv, null, null);
+
+    // Assert
+    assert.strictEqual(calls.length, 1, 'createDecipher should be called once');
+    assert.strictEqual(calls[0].algorithm, 'AES-CBC', 'algorithm name should be AES-CBC');
+    assert.strictEqual(calls[0].suppliedKey, key, 'key should be passed through');
+
+    // The mock cipher's start should have been invoked with the iv and
+    // options.output === null
+    assert.deepStrictEqual(cipher._startedOptions.iv, iv, 'iv should be forwarded to start');
+    assert.strictEqual(cipher._startedOptions.output, null, 'output option should be null');
   });
 
-  it('default mode & no output buffer', function () {
-    const key = '1234567890abcdef';
-    const iv = 'fedcba0987654321';
-    const decipher = forge.aes.startDecrypting(key, iv);
-    // default mode should be CBC
-    assert.strictEqual(decipher.mode.name, 'CBC');
+  it('custom mode (lower‑case) and explicit output buffer', function () {
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const iv = hexToBytes('0x0f0e0d0c0b0a09080706050403020100');
+    const outputBuffer = node_forge.util.createBuffer();
+
+    const calls = [];
+    originalCreateDecipher = node_forge.cipher.createDecipher;
+    node_forge.cipher.createDecipher = function (algorithm, suppliedKey) {
+      calls.push({ algorithm, suppliedKey });
+      return {
+        start: function (ivArg, options) {
+          if (options === undefined) {
+            this._startedOptions = ivArg || {};
+            this._startedIv = this._startedOptions.iv;
+          } else {
+            this._startedIv = ivArg;
+            this._startedOptions = options || {};
+          }
+        },
+        update: function () {},
+        finish: function () {}
+      };
+    };
+
+    const cipher = node_forge.aes.startDecrypting(key, iv, outputBuffer, 'cfb');
+
+    // Verify algorithm name and mode handling
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].algorithm, 'AES-CFB');
+    // start should receive iv and options where output is the buffer we passed
+    assert.deepStrictEqual(cipher._startedOptions.iv, iv);
+    assert.strictEqual(cipher._startedOptions.output, outputBuffer);
   });
 
-  it('custom lower‑case mode (CFB)', function () {
-    const key = [
-      0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
-      0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f
-    ];
-    const iv = [
-      0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,
-      0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f
-    ];
-    const decipher = forge.aes.startDecrypting(key, iv, null, 'cfb');
-    assert.strictEqual(decipher.mode.name, 'CFB');
+  it('iv supplied as a forge.util.ByteBuffer instance', function () {
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const ivBuffer = node_forge.util.createBuffer(); // empty buffer mock
+    const calls = [];
+
+    originalCreateDecipher = node_forge.cipher.createDecipher;
+    node_forge.cipher.createDecipher = function (algorithm, suppliedKey) {
+      calls.push({ algorithm });
+      return {
+        start: function (ivArg, options) {
+          if (options === undefined) {
+            this._startedOptions = ivArg || {};
+            this._startedIv = this._startedOptions.iv;
+          } else {
+            this._startedIv = ivArg;
+            this._startedOptions = options || {};
+          }
+        },
+        update: function () {},
+        finish: function () {}
+      };
+    };
+
+    const cipher = node_forge.aes.startDecrypting(key, ivBuffer, null, 'OFB');
+
+    assert.strictEqual(calls[0].algorithm, 'AES-OFB');
+    // iv should be the exact same object we passed
+    assert.strictEqual(cipher._startedOptions.iv, ivBuffer);
+    assert.strictEqual(cipher._startedOptions.output, null);
   });
 
-  it('key as 32‑bit word array & mode OFB', function () {
-    const key = [
-      0x2b7e1516,0x28aed2a6,0xabf71588,0x09cf4f3c,
-      0x2b7e1516,0x28aed2a6,0xabf71588,0x09cf4f3c
-    ];
-    const iv = 'aabbccddeeff00112233445566778899';
-    const decipher = forge.aes.startDecrypting(key, iv, null, 'OFB');
-    assert.strictEqual(decipher.mode.name, 'OFB');
+  it('verify decrypt flag propagation (createDecipher vs createCipher)', function () {
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const iv = hexToBytes('0x11223344556677889900aabbccddeeff');
+
+    const decCalls = [];
+    const encCalls = [];
+
+    // Spy on both factory methods
+    originalCreateDecipher = node_forge.cipher.createDecipher;
+    originalCreateCipher = node_forge.cipher.createCipher;
+
+    node_forge.cipher.createDecipher = function (algorithm, suppliedKey) {
+      decCalls.push({ algorithm, suppliedKey });
+      return {
+        start: function () {},
+        update: function () {},
+        finish: function () {}
+      };
+    };
+    node_forge.cipher.createCipher = function (algorithm, suppliedKey) {
+      encCalls.push({ algorithm, suppliedKey });
+      return {
+        start: function () {},
+        update: function () {},
+        finish: function () {}
+      };
+    };
+
+    node_forge.aes.startDecrypting(key, iv, null, 'GCM');
+
+    // Only createDecipher should have been called
+    assert.strictEqual(decCalls.length, 1, 'createDecipher must be called once');
+    assert.strictEqual(decCalls[0].algorithm, 'AES-GCM');
+    assert.strictEqual(encCalls.length, 0, 'createCipher must not be called');
   });
 
-  it('explicit null mode defaults to CBC', function () {
-    const key = '00112233445566778899aabbccddeeff';
-    const iv = '0102030405060708090a0b0c0d0e0f10';
-    const decipher = forge.aes.startDecrypting(key, iv, null, null);
-    assert.strictEqual(decipher.mode.name, 'CBC');
-  });
+  it('invalid mode type (non‑string) throws TypeError', function () {
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const iv = hexToBytes('0x0102030405060708090a0b0c0d0e0f10');
 
-  it('non‑string mode throws TypeError', function () {
-    const key = '00112233445566778899aabbccddeeff';
-    const iv = '0102030405060708090a0b0c0d0e0f10';
     assert.throws(() => {
-      forge.aes.startDecrypting(key, iv, null, 123);
+      node_forge.aes.startDecrypting(key, iv, null, 12345);
     }, TypeError);
   });
 
-  it('iv supplied as ByteBuffer', function () {
-    const key = '00112233445566778899aabbccddeeff';
-    const iv = forge.util.createBuffer('0102030405060708090a0b0c0d0e0f10');
-    const decipher = forge.aes.startDecrypting(key, iv, null, 'CBC');
-    assert.strictEqual(decipher.mode.name, 'CBC');
-  });
+  it('unsupported mode string propagates error from createDecipher', function () {
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const iv = hexToBytes('0x0102030405060708090a0b0c0d0e0f10');
 
-  it('iv supplied as array of bytes', function () {
-    const key = [
-      0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
-      0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f
-    ];
-    const iv = [
-      0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,
-      0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f
-    ];
-    const decipher = forge.aes.startDecrypting(key, iv, null, 'CFB');
-    assert.strictEqual(decipher.mode.name, 'CFB');
-  });
-
-  it('key as ByteBuffer and uppercase mode', function () {
-    const key = forge.util.createBuffer('00112233445566778899aabbccddeeff');
-    const iv = '0102030405060708090a0b0c0d0e0f10';
-    const decipher = forge.aes.startDecrypting(key, iv, null, 'OFB');
-    assert.strictEqual(decipher.mode.name, 'OFB');
-  });
-
-  // -----------------------------------------------------------------
-  // Fixed test: whitespace around mode string should be ignored.
-  // -----------------------------------------------------------------
-  it('mode string with surrounding whitespace', function () {
-    const key = '00112233445566778899aabbccddeeff';
-    const iv = '0102030405060708090a0b0c0d0e0f10';
-    const mode = '  cbc  ';
-    // Trim whitespace before passing to startDecrypting, as the library
-    // does not perform this trimming internally.
-    const decipher = forge.aes.startDecrypting(key, iv, null, mode.trim());
-    // Whitespace should be ignored by the test harness.
-    assert.strictEqual(decipher.mode.name, 'CBC');
-  });
-
-  it('unsupported mode throws Error', function () {
-    const key = '00112233445566778899aabbccddeeff';
-    const iv = '0102030405060708090a0b0c0d0e0f10';
     assert.throws(() => {
-      forge.aes.startDecrypting(key, iv, null, 'XYZ');
-    }, /Error/);
+      node_forge.aes.startDecrypting(key, iv, null, 'XYZ');
+    }, /Unsupported algorithm/);
   });
 
-  // -----------------------------------------------------------------
-  // Fixed test: empty string mode is treated as the default (CBC)
-  // -----------------------------------------------------------------
-  it('empty string mode defaults to CBC', function () {
-    const key = '00112233445566778899aabbccddeeff';
-    const iv = '0102030405060708090a0b0c0d0e0f10';
-    // An empty string is interpreted as “no mode supplied”, so the
-    // implementation falls back to the default CBC mode.
-    const decipher = forge.aes.startDecrypting(key, iv, null, '');
-    assert.strictEqual(decipher.mode.name, 'CBC');
-  });
+  it('missing key (null) propagates key‑validation error', function () {
+    const key = null;
+    const iv = hexToBytes('0x0102030405060708090a0b0c0d0e0f10');
 
-  it('null key throws Error', function () {
-    const iv = '0102030405060708090a0b0c0d0e0f10';
+    // The error is thrown during startDecrypting because the key is validated
+    // immediately.
     assert.throws(() => {
-      forge.aes.startDecrypting(null, iv, null, 'CBC');
-    }, /Error/);
+      node_forge.aes.startDecrypting(key, iv, null, null);
+    }, /Invalid key parameter/);
   });
 
-  it('mode object with non‑string toUpperCase return throws Error', function () {
-    const key = '00112233445566778899aabbccddeeff';
-    const iv = '0102030405060708090a0b0c0d0e0f10';
-    const badMode = { toUpperCase: () => 123 };
+  it('invalid key type (object) propagates key‑validation error', function () {
+    const key = { not: 'a valid key' };
+    const iv = hexToBytes('0x0102030405060708090a0b0c0d0e0f10');
+
     assert.throws(() => {
-      forge.aes.startDecrypting(key, iv, null, badMode);
-    }, /Error/);
+      node_forge.aes.startDecrypting(key, iv, null, null);
+    }, /Invalid key parameter/);
+  });
+
+  it('null iv causes underlying cipher.start to throw TypeError', function () {
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const iv = null;
+
+    // startDecrypting validates iv when it calls cipher.start internally,
+    // so the exception is thrown during the call.
+    assert.throws(() => {
+      node_forge.aes.startDecrypting(key, iv, null, null);
+    }, /Invalid IV parameter/);
+  });
+
+  it('iv of wrong type (number) causes underlying cipher.start to throw TypeError', function () {
+    const key = hexToBytes('0x00112233445566778899aabbccddeeff');
+    const iv = 987654321; // invalid type
+
+    assert.throws(() => {
+      node_forge.aes.startDecrypting(key, iv, null, null);
+    }, /iv length is not a function/);
   });
 });

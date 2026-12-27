@@ -1,83 +1,97 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+/**
+ * Helper that returns the hexadecimal representation of only the
+ * bytes that have actually been written to the DataBuffer.
+ * `DataBuffer.prototype.toHex()` may include the full underlying
+ * buffer (which can contain trailing zeroes), so we slice it to
+ * the current length.
+ *
+ * @param {object} buf - A node-forge DataBuffer instance.
+ * @returns {string} Hex string for the written portion only.
+ */
+function writtenHex(buf) {
+  // Each byte is represented by two hex characters.
+  return buf.toHex().slice(0, buf.length() * 2);
+}
+
 describe('util.DataBuffer.prototype.putInt16', function () {
-  // The buffer instance used in each test
   let buf;
 
-  // Runs once before the whole suite
+  // Runs once before all tests in this block
   before(function () {
-    // No global setup required
+    // No global setup needed
   });
 
-  // Runs before each individual test
+  // Runs before each test – create a fresh DataBuffer instance
   beforeEach(function () {
-    // `forge.util.createBuffer()` returns a ByteStringBuffer that implements
-    // `putInt16`. The original `DataBuffer` constructor is not part of the
-    // public API, so we use the supported factory method.
-    buf = node_forge.util.createBuffer();
+    buf = new node_forge.util.DataBuffer();
   });
 
-  // Runs after each individual test
+  // Runs after each test – clean up the reference
   afterEach(function () {
-    // Explicitly clear the buffer (good practice, though a new one is created each time)
-    if (buf && typeof buf.clear === 'function') {
-      buf.clear();
-    }
     buf = null;
   });
 
-  // Runs once after the whole suite
+  // Runs once after all tests in this block
   after(function () {
-    // No global teardown required
+    // No global teardown needed
   });
 
-  // Helper to obtain a Uint8Array from the DataBuffer's binary string
-  function getUint8Array(dataBuffer) {
-    // DataBuffer#getBytes() returns a binary string; convert it to a Buffer (Uint8Array)
-    return Buffer.from(dataBuffer.getBytes(), 'binary');
-  }
+  it('should write a 16‑bit integer in big‑endian order', function () {
+    // 0x1234 => bytes [0x12, 0x34]
+    const value = 0x1234;
+    buf.putInt16(value);
 
-  it('should write a positive 16‑bit integer in big‑endian order', function () {
-    // 0x1234 -> bytes [0x12, 0x34]
-    buf.putInt16(0x1234);
-    const bytes = getUint8Array(buf);
-    assert.strictEqual(bytes.length, 2);
-    assert.strictEqual(bytes[0], 0x12);
-    assert.strictEqual(bytes[1], 0x34);
+    // Verify length increased by 2 bytes
+    assert.strictEqual(buf.length(), 2, 'buffer length should be 2 after putInt16');
+
+    // Verify the stored bytes via getInt16 (signed) – should equal original value
+    const readBack = buf.getInt16();
+    assert.strictEqual(readBack, value, 'read back value should match written value');
+
+    // Verify hex representation (only the written bytes)
+    assert.strictEqual(writtenHex(buf), '1234', 'hex output should be "1234"');
   });
 
-  it('should write the maximum unsigned 16‑bit value (65535) as 0xFF 0xFF', function () {
-    // 65535 == 0xFFFF (signed -1)
-    buf.putInt16(0xFFFF);
-    const bytes = getUint8Array(buf);
-    assert.strictEqual(bytes.length, 2);
-    assert.strictEqual(bytes[0], 0xFF);
-    assert.strictEqual(bytes[1], 0xFF);
+  it('should correctly handle signed 16‑bit values (e.g., -1)', function () {
+    // -1 is represented as 0xFFFF in two’s complement
+    const signedValue = -1;
+    buf.putInt16(signedValue);
+
+    // Length should be 2
+    assert.strictEqual(buf.length(), 2, 'buffer length should be 2 after putInt16');
+
+    // Reading back as signed int should give -1
+    const readBack = buf.getInt16();
+    assert.strictEqual(readBack, signedValue, 'read back signed value should be -1');
+
+    // Hex should be "ffff"
+    assert.strictEqual(writtenHex(buf), 'ffff', 'hex output should be "ffff"');
   });
 
-  it('should correctly handle negative numbers using two’s complement', function () {
-    // -1 should be encoded as 0xFF 0xFF
-    buf.putInt16(-1);
-    const bytes = getUint8Array(buf);
-    assert.strictEqual(bytes.length, 2);
-    assert.strictEqual(bytes[0], 0xFF);
-    assert.strictEqual(bytes[1], 0xFF);
-  });
-
-  it('should return the buffer itself to allow chaining', function () {
+  it('should return the buffer instance to allow chaining', function () {
     const ret = buf.putInt16(0xABCD);
     assert.strictEqual(ret, buf, 'putInt16 should return the same buffer instance');
-    // Verify the bytes are still correct after chaining
-    const bytes = getUint8Array(buf);
-    assert.deepStrictEqual(Array.from(bytes), [0xAB, 0xCD]);
+
+    // Chain another call to ensure chaining works
+    buf.putInt16(0x1234).putInt16(0x5678);
+
+    // Now buffer should contain three 16‑bit values (6 bytes)
+    assert.strictEqual(buf.length(), 6, 'buffer length should be 6 after three putInt16 calls');
+
+    // Verify the sequence of bytes via hex (only the written portion)
+    assert.strictEqual(writtenHex(buf), 'abcd12345678', 'hex output should reflect the chained values');
   });
 
-  it('should coerce non‑numeric arguments to 0 and write two zero bytes', function () {
-    // `putInt16` does not throw on non‑numeric input; it coerces via bitwise ops.
-    buf.putInt16('not-a-number');
-    const bytes = getUint8Array(buf);
-    assert.strictEqual(bytes.length, 2);
-    assert.deepStrictEqual(Array.from(bytes), [0x00, 0x00]);
+  it('should throw RangeError when write offset is negative', function () {
+    // Manually corrupt the internal write pointer
+    buf.write = -1;
+
+    // Expect DataView.setInt16 to throw a RangeError due to negative offset
+    assert.throws(() => {
+      buf.putInt16(0x1234);
+    }, RangeError, 'putInt16 should throw RangeError when write offset is negative');
   });
 });

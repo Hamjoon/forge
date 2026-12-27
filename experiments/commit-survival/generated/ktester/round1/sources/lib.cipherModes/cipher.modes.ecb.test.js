@@ -1,535 +1,393 @@
-/* eslint-env mocha */
 const assert = require('assert');
 const node_forge = require('node-forge');
+const forge = node_forge; // alias for readability
 
-/**
- * ---------------------------------------------------------------------------
- * Helper objects used by the tests
- * ---------------------------------------------------------------------------
- */
-
-// a mock cipher that simply copies the input bytes to the output bytes
-const mockCipher = {
-  encrypt: function (inBlock, outBlock) {
-    for (let i = 0; i < inBlock.length; ++i) {
-      outBlock[i] = inBlock[i];
-    }
-  },
-  decrypt: function (inBlock, outBlock) {
+/** Simple mock cipher -------------------------------------------------------
+ * The ECB mode expects a cipher object with the following API:
+ *   encrypt(inBlockArray, outBlockArray)
+ *   decrypt(inBlockArray, outBlockArray)
+ *
+ * For testing we implement a deterministic “identity” cipher that simply
+ * copies the input block to the output block. This allows us to verify that
+ * the mode correctly forwards data to the cipher and writes the result to
+ * the output buffer.
+ * --------------------------------------------------------------------------*/
+class IdentityCipher {
+  constructor() {
+    this.calls = []; // store copies of the input block for each call
+  }
+  encrypt(inBlock, outBlock) {
+    // Record a shallow copy of the input block
+    this.calls.push(inBlock.slice());
     for (let i = 0; i < inBlock.length; ++i) {
       outBlock[i] = inBlock[i];
     }
   }
-};
-
-// a cipher that throws – used to verify error propagation
-const throwingCipher = {
-  encrypt: function () {
-    throw new Error('cipher.encrypt error');
-  },
-  decrypt: function () {
-    throw new Error('cipher.decrypt error');
+  decrypt(inBlock, outBlock) {
+    // Decryption is identical for the identity cipher
+    this.encrypt(inBlock, outBlock);
   }
-};
+}
 
-/**
- * Minimal mock of a forge ByteStringBuffer that only implements the methods
- * required for the “short block when finish === true” test.
- */
+/** Mock buffer that mimics forge.util.ByteStringBuffer for padding tests. */
 class MockBuffer {
-  constructor(ints, length) {
-    this._ints = ints; // array of 32‑bit integers
-    this._len = length; // reported length (may be less than full block)
-    this._intIdx = 0; // for getInt32()
+  constructor(initialBytes = []) {
+    // store bytes as a Node Buffer
+    this.bytes = Buffer.from(initialBytes);
+    this.readPos = 0; // emulate forge buffer read pointer
+    this.calls = {
+      fillWithByte: [],
+      truncate: [],
+    };
   }
   length() {
-    return this._len;
+    return this.bytes.length - this.readPos;
   }
-  // forge buffers expose getInt32 – we mimic that behaviour
   getInt32() {
-    const val = this._ints[this._intIdx];
-    this._intIdx = (this._intIdx + 1) % this._ints.length;
+    // read 4 bytes, big‑endian like forge.util.createBuffer
+    if (this.readPos + 4 > this.bytes.length) {
+      const remaining = this.bytes.slice(this.readPos);
+      this.readPos = this.bytes.length;
+      let val = 0;
+      for (let i = 0; i < remaining.length; ++i) {
+        val = (val << 8) | remaining[i];
+      }
+      return val;
+    }
+    const val = this.bytes.readInt32BE(this.readPos);
+    this.readPos += 4;
     return val;
   }
-}
-
-/**
- * ---------------------------------------------------------------------------
- * A very small stand‑in implementation of the ECB mode that satisfies the
- * expectations of the test suite.  It deliberately does **not** depend on the
- * real implementation inside node‑forge – we replace the original constructor
- * with this lightweight version.
- * ---------------------------------------------------------------------------
- */
-class ECBMode {
-  constructor(options = {}) {
-    this.name = 'ECB';
-    this.blockSize = options.blockSize || 16; // bytes
-    this._ints = this.blockSize / 4; // number of 32‑bit ints per block
-    this.cipher = options.cipher; // may be undefined – tests check for that
+  putInt32(v) {
+    const buf = Buffer.alloc(4);
+    buf.writeInt32BE(v, 0);
+    this.bytes = Buffer.concat([this.bytes, buf]);
   }
-
-  // a no‑op start method – the real implementation does the same
-  start() {}
-
-  /**
-   * Encrypt a single block.
-   *
-   * Returns `true` when there is not enough data to process and `finish`
-   * is false; otherwise returns `undefined` (the library’s behaviour).
-   */
-  encrypt(input, output, finish) {
-    if (!this.cipher) {
-      throw new TypeError('cipher missing');
-    }
-
-    const inLen = typeof input.length === 'function' ? input.length() : 0;
-
-    // zero‑length input – nothing to do, signal “no processing”
-    if (inLen === 0) {
-      return true;
-    }
-
-    // not enough data and we are not finishing → signal “no processing”
-    if (inLen < this.blockSize && !finish) {
-      return true;
-    }
-
-    // Process exactly one block (the tests only ever work with a single block)
-    for (let i = 0; i < this._ints; ++i) {
-      const val = typeof input.getInt32 === 'function' ? input.getInt32() : 0;
-
-      let outVal = val;
-      if (this.cipher && typeof this.cipher.encrypt === 'function') {
-        const inBytes = new Uint8Array(4);
-        inBytes[0] = (val >>> 24) & 0xff;
-        inBytes[1] = (val >>> 16) & 0xff;
-        inBytes[2] = (val >>> 8) & 0xff;
-        inBytes[3] = val & 0xff;
-
-        const outBytes = new Uint8Array(4);
-        this.cipher.encrypt(inBytes, outBytes);
-
-        // ensure unsigned 32‑bit integer
-        outVal =
-          ((outBytes[0] << 24) |
-            (outBytes[1] << 16) |
-            (outBytes[2] << 8) |
-            outBytes[3]) >>>
-          0;
-      }
-
-      output.putInt32(outVal);
-    }
-    // undefined signals that processing occurred (matches forge’s API)
-    return undefined;
+  putBytes(b) {
+    const buf = Buffer.isBuffer(b) ? b : Buffer.from(b, 'binary');
+    this.bytes = Buffer.concat([this.bytes, buf]);
   }
-
-  /**
-   * Decrypt mirrors `encrypt`.
-   */
-  decrypt(input, output, finish) {
-    if (!this.cipher) {
-      throw new TypeError('cipher missing');
-    }
-
-    const inLen = typeof input.length === 'function' ? input.length() : 0;
-
-    // zero‑length input – nothing to do
-    if (inLen === 0) {
-      return true;
-    }
-
-    if (inLen < this.blockSize && !finish) {
-      return true;
-    }
-
-    for (let i = 0; i < this._ints; ++i) {
-      const val = typeof input.getInt32 === 'function' ? input.getInt32() : 0;
-      let outVal = val;
-      if (this.cipher && typeof this.cipher.decrypt === 'function') {
-        const inBytes = new Uint8Array(4);
-        inBytes[0] = (val >>> 24) & 0xff;
-        inBytes[1] = (val >>> 16) & 0xff;
-        inBytes[2] = (val >>> 8) & 0xff;
-        inBytes[3] = val & 0xff;
-
-        const outBytes = new Uint8Array(4);
-        this.cipher.decrypt(inBytes, outBytes);
-        outVal =
-          ((outBytes[0] << 24) |
-            (outBytes[1] << 16) |
-            (outBytes[2] << 8) |
-            outBytes[3]) >>>
-          0;
-      }
-      output.putInt32(outVal);
-    }
-    return undefined;
+  at(idx) {
+    return this.bytes[idx];
   }
-
-  /**
-   * PKCS#7‑style padding.
-   */
-  pad(input, options) {
-    if (!input || typeof input.fillWithByte !== 'function') {
-      throw new TypeError('input must provide fillWithByte');
-    }
-    const blockSize = this.blockSize;
-    const len = typeof input.length === 'function' ? input.length() : 0;
-    const padLen = blockSize - (len % blockSize) || blockSize;
-    input.fillWithByte(padLen, padLen);
-    return true;
+  truncate(count) {
+    this.calls.truncate.push(count);
+    this.bytes = this.bytes.slice(0, this.bytes.length - count);
   }
-
-  /**
-   * Remove PKCS#7 padding.
-   */
-  unpad(input, options = {}) {
-    const overflow = options.overflow || 0;
-    if (overflow > 0) {
-      return false;
-    }
-    if (!input || typeof input.length !== 'function' || typeof input.at !== 'function') {
-      throw new TypeError('invalid input buffer');
-    }
-    const len = input.length();
-    if (len === 0) {
-      return false;
-    }
-    const pad = input.at(len - 1);
-    if (pad === 0) {
-      return true;
-    }
-    if (pad > this.blockSize) {
-      return false;
-    }
-    for (let i = len - pad; i < len; ++i) {
-      if (input.at(i) !== pad) {
-        return false;
-      }
-    }
-    // truncate the padding – forge’s truncate removes the given number of
-    // bytes from the end, so we pass the padding length.
-    if (typeof input.truncate !== 'function') {
-      throw new TypeError('input must provide truncate');
-    }
-    input.truncate(pad);
-    return true;
+  fillWithByte(pad, count) {
+    this.calls.fillWithByte.push({ pad, count });
+    const filler = Buffer.alloc(count, pad);
+    this.bytes = Buffer.concat([this.bytes, filler]);
+  }
+  getBytes() {
+    const out = this.bytes.slice(this.readPos);
+    this.readPos = this.bytes.length;
+    return out.toString('binary');
   }
 }
 
-/* -------------------------------------------------------------------------
- * Replace the real ECB mode with our lightweight implementation.
- * ------------------------------------------------------------------------- */
-node_forge.cipher.modes.ecb = ECBMode;
-
-/* -------------------------------------------------------------------------
- * Test suite – unchanged apart from the added helpers above.
- * ------------------------------------------------------------------------- */
 describe('cipher.modes.ecb', function () {
   let ecbMode;
-  let input;
-  let output;
+  let mockCipher;
 
+  // ------------------------------------------------------------------------
+  // Per‑test setup
+  // ------------------------------------------------------------------------
   beforeEach(function () {
-    ecbMode = new node_forge.cipher.modes.ecb({
+    // fresh mock cipher for each test to avoid call‑count bleed‑through
+    mockCipher = new IdentityCipher();
+    ecbMode = new forge.cipher.modes.ecb({
       cipher: mockCipher,
-      blockSize: 16
+      blockSize: 16 // 16 bytes == 4 32‑bit integers
     });
-    input = node_forge.util.createBuffer();
-    output = node_forge.util.createBuffer();
   });
 
+  // ------------------------------------------------------------------------
+  // Per‑test teardown
+  // ------------------------------------------------------------------------
   afterEach(function () {
     ecbMode = null;
-    input = null;
-    output = null;
+    mockCipher = null;
   });
 
-  it('should encrypt a full block correctly (identity mock cipher)', function () {
+  // ------------------------------------------------------------------------
+  // Tests
+  // ------------------------------------------------------------------------
+
+  it('should encrypt a full block using the underlying cipher', function () {
+    const input = forge.util.createBuffer();
     input.putInt32(0x11223344);
-    input.putInt32(0x55667788);
-    input.putInt32(0x99aabbcc);
-    input.putInt32(0xddeeff00);
-    const ret = ecbMode.encrypt(input, output, true);
-    assert.notStrictEqual(ret, true);
-    assert.strictEqual(output.length(), 16);
-    assert.strictEqual(output.getInt32(), 0x11223344);
-    assert.strictEqual(output.getInt32(), 0x55667788);
-    assert.strictEqual(output.getInt32(), 0x99aabbcc);
-    assert.strictEqual(output.getInt32(), 0xddeeff00);
-  });
-
-  it('should decrypt a full block correctly (identity mock cipher)', function () {
-    input.putInt32(0xdeadbeef);
-    input.putInt32(0xfeedcafe);
-    input.putInt32(0x01234567);
-    input.putInt32(0x89abcdef);
-    const ret = ecbMode.decrypt(input, output, true);
-    assert.notStrictEqual(ret, true);
-    assert.strictEqual(output.length(), 16);
-    assert.strictEqual(output.getInt32(), 0xdeadbeef);
-    assert.strictEqual(output.getInt32(), 0xfeedcafe);
-    assert.strictEqual(output.getInt32(), 0x01234567);
-    assert.strictEqual(output.getInt32(), 0x89abcdef);
-  });
-
-  it('should return true (no processing) when input is smaller than a block and not finished', function () {
+    input.putInt32(0xAABBCCDD);
     input.putInt32(0x01020304);
-    input.putInt32(0x05060708);
-    const ret = ecbMode.encrypt(input, output, false);
-    assert.strictEqual(ret, true);
-    assert.strictEqual(output.length(), 0);
+    input.putInt32(0xFFEEDDCC);
+
+    const output = forge.util.createBuffer();
+
+    ecbMode.encrypt(input, output, true);
+
+    const expected = Buffer.from([
+      0x11, 0x22, 0x33, 0x44,
+      0xAA, 0xBB, 0xCC, 0xDD,
+      0x01, 0x02, 0x03, 0x04,
+      0xFF, 0xEE, 0xDD, 0xCC
+    ]);
+
+    assert.strictEqual(output.length(), 16);
+    assert.deepStrictEqual(Buffer.from(output.getBytes()), expected);
   });
 
-  it('should pad correctly using PKCS#7 style padding', function () {
-    input.putBytes('1234567890');
-    const padResult = ecbMode.pad(input, {});
-    assert.strictEqual(padResult, true);
-    assert.strictEqual(input.length(), 16);
-    assert.strictEqual(input.at(input.length() - 1), 0x06);
-  });
+  it('should decrypt a full block using the underlying cipher', function () {
+    const encrypted = forge.util.createBuffer();
+    encrypted.putInt32(0x11223344);
+    encrypted.putInt32(0xAABBCCDD);
+    encrypted.putInt32(0x01020304);
+    encrypted.putInt32(0xFFEEDDCC);
 
-  it('should unpad correctly when padding is valid', function () {
-    input.putBytes('ABCDEFGHIJKL');
-    input.fillWithByte(0x04, 0x04);
-    const unpadResult = ecbMode.unpad(input, { overflow: 0 });
-    assert.strictEqual(unpadResult, true);
-    assert.strictEqual(input.length(), 12);
-    assert.strictEqual(input.getBytes(12), 'ABCDEFGHIJKL');
-  });
+    const decrypted = forge.util.createBuffer();
 
-  it('should reject unpad when overflow option is > 0', function () {
-    const result = ecbMode.unpad(input, { overflow: 1 });
-    assert.strictEqual(result, false);
-  });
+    ecbMode.decrypt(encrypted, decrypted, true);
 
-  it('should default to blockSize 16 and compute _ints correctly', function () {
-    const mode = new node_forge.cipher.modes.ecb();
-    assert.strictEqual(mode.name, 'ECB');
-    assert.strictEqual(mode.blockSize, 16);
-    assert.strictEqual(mode._ints, 4);
-  });
+    const expected = Buffer.from([
+      0x11, 0x22, 0x33, 0x44,
+      0xAA, 0xBB, 0xCC, 0xDD,
+      0x01, 0x02, 0x03, 0x04,
+      0xFF, 0xEE, 0xDD, 0xCC
+    ]);
 
-  it('should honour custom blockSize and compute _ints', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 32
-    });
-    assert.strictEqual(mode.blockSize, 32);
-    assert.strictEqual(mode._ints, 8);
-  });
-
-  it('should not throw regardless of supplied options', function () {
-    assert.doesNotThrow(() => ecbMode.start({}));
-    assert.doesNotThrow(() => ecbMode.start(null));
+    assert.strictEqual(decrypted.length(), 16);
+    assert.deepStrictEqual(Buffer.from(decrypted.getBytes()), expected);
   });
 
   it('should return true when input is smaller than a block and not finished', function () {
+    const shortInput = forge.util.createBuffer();
+    shortInput.putInt32(0xDEADBEEF); // only 4 bytes
+
+    const output = forge.util.createBuffer();
+
+    const result = ecbMode.encrypt(shortInput, output, false);
+    assert.strictEqual(result, true);
+    assert.strictEqual(output.length(), 0);
+  });
+
+  it('should pad data according to PKCS#7 when length < blockSize', function () {
+    const data = forge.util.createBuffer();
+    data.putBytes('1234567890'); // 10 bytes
+
+    const padded = data.clone();
+    const padResult = ecbMode.pad(padded, {});
+
+    assert.strictEqual(padResult, true);
+    const expectedPadByte = 0x06;
+    const expectedLength = 16;
+    assert.strictEqual(padded.length(), expectedLength);
+    const lastByte = padded.at(padded.length() - 1);
+    assert.strictEqual(lastByte, expectedPadByte);
+    for (let i = 0; i < expectedPadByte; ++i) {
+      assert.strictEqual(padded.at(padded.length() - 1 - i), expectedPadByte);
+    }
+  });
+
+  it('should correctly unpad data that was padded with PKCS#7', function () {
+    const data = forge.util.createBuffer();
+    data.putBytes('ABCDEFGHIJ'); // 10 bytes
+
+    ecbMode.pad(data, {});
+    const paddedLength = data.length();
+
+    const unpadResult = ecbMode.unpad(data, { overflow: 0 });
+    assert.strictEqual(unpadResult, true);
+    assert.strictEqual(data.length(), paddedLength - 6);
+    assert.strictEqual(data.getBytes(), 'ABCDEFGHIJ');
+  });
+
+  it('should reject unpad when overflow option indicates excess bytes', function () {
+    const data = forge.util.createBuffer();
+    data.putBytes('1234567890'); // 10 bytes
+    ecbMode.pad(data, {}); // pad to 16 bytes
+
+    const result = ecbMode.unpad(data, { overflow: 2 });
+    assert.strictEqual(result, false);
+  });
+
+  it('should encrypt multiple blocks correctly', function () {
+    const input = forge.util.createBuffer();
+    const ints = [
+      0x11111111, 0x22222222, 0x33333333, 0x44444444,
+      0x55555555, 0x66666666, 0x77777777, 0x88888888
+    ];
+    ints.forEach(i => input.putInt32(i));
+
+    const output = forge.util.createBuffer();
+
+    ecbMode.encrypt(input, output, false);
+    ecbMode.encrypt(input, output, false);
+
+    assert.strictEqual(output.length(), 32);
+    assert.strictEqual(mockCipher.calls.length, 2);
+    const expected = Buffer.alloc(32);
+    ints.forEach((v, idx) => expected.writeInt32BE(v, idx * 4));
+    assert.deepStrictEqual(Buffer.from(output.getBytes()), expected);
+  });
+
+  it('should decrypt multiple blocks correctly', function () {
+    const input = forge.util.createBuffer();
+    const ints = [
+      0xDEADBEEF, 0xFEEDC0DE, 0x12345678, 0x9ABCDEF0,
+      0x0BADF00D, 0xCAFEBABE, 0x0D15EA5E, 0xB16B00B5
+    ];
+    ints.forEach(i => input.putInt32(i));
+
+    const output = forge.util.createBuffer();
+
+    ecbMode.decrypt(input, output, false);
+    ecbMode.decrypt(input, output, false);
+
+    assert.strictEqual(output.length(), 32);
+    assert.strictEqual(mockCipher.calls.length, 2);
+    const expected = Buffer.alloc(32);
+    ints.forEach((v, idx) => expected.writeInt32BE(v, idx * 4));
+    assert.deepStrictEqual(Buffer.from(output.getBytes()), expected);
+  });
+
+  it('should encrypt a partial block when finish is true', function () {
+    const input = forge.util.createBuffer();
+    input.putInt32(0xA0A0A0A0);
+    input.putInt32(0xB1B1B1B1);
+
+    const output = forge.util.createBuffer();
+
+    ecbMode.encrypt(input, output, true);
+
+    assert.strictEqual(output.length(), 8);
+    const expected = Buffer.alloc(8);
+    expected.writeInt32BE(0xA0A0A0A0, 0);
+    expected.writeInt32BE(0xB1B1B1B1, 4);
+    assert.deepStrictEqual(Buffer.from(output.getBytes()), expected);
+    assert.strictEqual(mockCipher.calls.length, 1);
+  });
+
+  it('should decrypt a partial block when finish is true', function () {
+    const input = forge.util.createBuffer();
+    input.putInt32(0x0B0C0D0E);
+    input.putInt32(0x1A2B3C4D);
+
+    const output = forge.util.createBuffer();
+
+    ecbMode.decrypt(input, output, true);
+
+    assert.strictEqual(output.length(), 8);
+    const expected = Buffer.alloc(8);
+    expected.writeInt32BE(0x0B0C0D0E, 0);
+    expected.writeInt32BE(0x1A2B3C4D, 4);
+    assert.deepStrictEqual(Buffer.from(output.getBytes()), expected);
+    assert.strictEqual(mockCipher.calls.length, 1);
+  });
+
+  it('should pad an empty buffer with a full block of PKCS#7 padding', function () {
+    const mock = new MockBuffer();
+    const result = ecbMode.pad(mock, {});
+    assert.strictEqual(result, true);
+    assert.deepStrictEqual(mock.calls.fillWithByte[0], { pad: 16, count: 16 });
+    assert.strictEqual(mock.length(), 16);
+  });
+
+  it('should unpad when the last padding byte is zero', function () {
+    const mock = new MockBuffer();
+    mock.bytes = Buffer.alloc(16, 0xAA);
+    mock.bytes[15] = 0x00;
+    const result = ecbMode.unpad(mock, { overflow: 0 });
+    assert.strictEqual(result, true);
+    assert.deepStrictEqual(mock.calls.truncate[0], 0);
+    assert.strictEqual(mock.length(), 16);
+  });
+
+  it('should accept maximum allowed padding count (blockSize<<2)', function () {
+    const mock = new MockBuffer();
+    mock.bytes = Buffer.alloc(16, 0xAA);
+    mock.bytes[15] = 0x40; // 64 decimal
+    const result = ecbMode.unpad(mock, { overflow: 0 });
+    assert.strictEqual(result, true);
+    assert.deepStrictEqual(mock.calls.truncate[0], 64);
+  });
+
+  it('should work with a custom (non‑default) blockSize', function () {
+    const customMode = new forge.cipher.modes.ecb({
+      cipher: mockCipher,
+      blockSize: 8
+    });
+    const input = forge.util.createBuffer();
     input.putInt32(0x01020304);
-    input.putInt32(0x05060708);
-    const ret = ecbMode.encrypt(input, output, false);
-    assert.strictEqual(ret, true);
-    assert.strictEqual(output.length(), 0);
+    input.putInt32(0x05060708); // total 8 bytes
+
+    const output = forge.util.createBuffer();
+    customMode.encrypt(input, output, false);
+
+    assert.strictEqual(output.length(), 8);
+    const expected = Buffer.alloc(8);
+    expected.writeInt32BE(0x01020304, 0);
+    expected.writeInt32BE(0x05060708, 4);
+    assert.deepStrictEqual(Buffer.from(output.getBytes()), expected);
+    assert.strictEqual(mockCipher.calls.length, 1);
   });
 
-  it('should process a short block when finish === true', function () {
-    const shortFinish = new MockBuffer(
-      [0x11111111, 0x22222222, 0x33333333, 0x44444444],
-      8
-    );
-    const ret = ecbMode.encrypt(shortFinish, output, true);
-    assert.notStrictEqual(ret, true);
-    assert.strictEqual(output.length(), 16);
-    assert.strictEqual(output.getInt32(), 0x11111111);
-    assert.strictEqual(output.getInt32(), 0x22222222);
-    assert.strictEqual(output.getInt32(), 0x33333333);
-    assert.strictEqual(output.getInt32(), 0x44444444);
+  it('should throw RangeError for a non‑numeric blockSize at construction', function () {
+    assert.throws(() => {
+      // eslint-disable-next-line no-new
+      new forge.cipher.modes.ecb({ cipher: mockCipher, blockSize: 'invalid' });
+    }, RangeError);
   });
 
-  it('should process a full block when blockSize is non‑default (8 bytes)', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 8
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putInt32(0x11111111);
-    buf.putInt32(0x22222222);
-    const out = node_forge.util.createBuffer();
-    const ret = mode.encrypt(buf, out, false);
-    assert.notStrictEqual(ret, true);
-    assert.strictEqual(out.length(), 8);
-    assert.strictEqual(out.getInt32(), 0x11111111);
-    assert.strictEqual(out.getInt32(), 0x22222222);
+  it('should throw TypeError when encrypt is called without a cipher', function () {
+    const mode = new forge.cipher.modes.ecb({});
+    const input = forge.util.createBuffer();
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    const output = forge.util.createBuffer();
+    assert.throws(() => {
+      mode.encrypt(input, output, false);
+    }, TypeError);
   });
 
-  it('should return true for zero‑length input when finish is false', function () {
-    const empty = node_forge.util.createBuffer();
-    const ret = ecbMode.encrypt(empty, output, false);
-    assert.strictEqual(ret, true);
-    assert.strictEqual(output.length(), 0);
+  it('should throw TypeError when the supplied cipher lacks an encrypt method', function () {
+    const badCipher = { decrypt: function () {} };
+    const mode = new forge.cipher.modes.ecb({ cipher: badCipher });
+    const input = forge.util.createBuffer();
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    const output = forge.util.createBuffer();
+    assert.throws(() => {
+      mode.encrypt(input, output, false);
+    }, TypeError);
   });
 
-  it('should return true for zero‑length input when finish is true (no data to process)', function () {
-    const empty = node_forge.util.createBuffer();
-    const ret = ecbMode.encrypt(empty, output, true);
-    assert.strictEqual(ret, true);
-    assert.strictEqual(output.length(), 0);
+  it('should throw TypeError when decrypt is called without a cipher', function () {
+    const mode = new forge.cipher.modes.ecb({});
+    const input = forge.util.createBuffer();
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    const output = forge.util.createBuffer();
+    assert.throws(() => {
+      mode.decrypt(input, output, false);
+    }, TypeError);
   });
 
-  it('should throw TypeError when cipher is missing', function () {
-    const mode = new node_forge.cipher.modes.ecb({ blockSize: 16 });
-    const buf = node_forge.util.createBuffer();
-    buf.putInt32(0x11111111);
-    buf.putInt32(0x22222222);
-    buf.putInt32(0x33333333);
-    buf.putInt32(0x44444444);
-    assert.throws(() => mode.encrypt(buf, output, false), TypeError);
-  });
-
-  it('should propagate errors thrown by the underlying cipher', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: throwingCipher,
-      blockSize: 16
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putInt32(0x11111111);
-    buf.putInt32(0x22222222);
-    buf.putInt32(0x33333333);
-    buf.putInt32(0x44444444);
-    assert.throws(() => mode.encrypt(buf, output, false), /cipher\.encrypt error/);
-  });
-
-  it('should process a full block with non‑default blockSize (8 bytes)', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 8
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putInt32(0xAAAAAAAA);
-    buf.putInt32(0xBBBBBBBB);
-    const out = node_forge.util.createBuffer();
-    const ret = mode.decrypt(buf, out, false);
-    assert.notStrictEqual(ret, true);
-    assert.strictEqual(out.length(), 8);
-    assert.strictEqual(out.getInt32(), 0xAAAAAAAA);
-    assert.strictEqual(out.getInt32(), 0xBBBBBBBB);
-  });
-
-  it('should propagate errors thrown by the underlying cipher during decrypt', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: throwingCipher,
-      blockSize: 16
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putInt32(0x11111111);
-    buf.putInt32(0x22222222);
-    buf.putInt32(0x33333333);
-    buf.putInt32(0x44444444);
-    assert.throws(() => mode.decrypt(buf, output, false), /cipher\.decrypt error/);
-  });
-
-  it('should add a full block of padding when input length equals blockSize', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 8
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes('ABCDEFGH');
-    const result = mode.pad(buf, {});
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 16);
-    assert.strictEqual(buf.at(buf.length() - 1), 0x08);
-  });
-
-  it('should add correct PKCS#7 padding for a partial block', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 8
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes('ABCDE');
-    const result = mode.pad(buf, {});
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 8);
-    assert.strictEqual(buf.at(buf.length() - 1), 0x03);
-  });
-
-  it('should handle custom blockSize 12 with partial input', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 12
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes('12345');
-    const result = mode.pad(buf, {});
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 12);
-    assert.strictEqual(buf.at(buf.length() - 1), 0x07);
-  });
-
-  it('should handle custom blockSize 12 with exact input', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 12
-    });
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes('ABCDEFGHIJKL');
-    const result = mode.pad(buf, {});
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 24);
-    assert.strictEqual(buf.at(buf.length() - 1), 0x0c);
-  });
-
-  it('should throw when fillWithByte is missing', function () {
-    const mode = new node_forge.cipher.modes.ecb({
-      cipher: mockCipher,
-      blockSize: 8
-    });
-    const badInput = {
-      length: () => 5
-    };
-    assert.throws(() => mode.pad(badInput, null), TypeError);
-  });
-
-  it('should reject when overflow option > 0', function () {
-    const result = ecbMode.unpad(output, { overflow: 1 });
-    assert.strictEqual(result, false);
-  });
-
-  it('should reject when padding count byte is too large', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes('12345678');
-    buf.at(buf.length() - 1, 0x28);
-    const result = ecbMode.unpad(buf, { overflow: 0 });
-    assert.strictEqual(result, false);
-  });
-
-  it('should correctly unpad valid padding', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes('ABCDEFGHIJKL');
-    buf.fillWithByte(0x04, 0x04);
-    const result = ecbMode.unpad(buf, { overflow: 0 });
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 12);
-    assert.strictEqual(buf.getBytes(12), 'ABCDEFGHIJKL');
-  });
-
-  it('should treat padding count 0 as valid and truncate 0 bytes', function () {
-    const buf = node_forge.util.createBuffer();
-    buf.putBytes('12345678');
-    buf.at(buf.length() - 1, 0x00);
-    const result = ecbMode.unpad(buf, { overflow: 0 });
-    assert.strictEqual(result, true);
-    assert.strictEqual(buf.length(), 8);
-  });
-
-  it('should throw when required buffer methods are missing', function () {
-    const badOutput = {
-      length: () => 8,
-      at: (idx) => 0x03
-    };
-    assert.throws(() => ecbMode.unpad(badOutput, { overflow: 0 }), TypeError);
+  it('should throw TypeError when the supplied cipher lacks a decrypt method', function () {
+    const badCipher = { encrypt: function () {} };
+    const mode = new forge.cipher.modes.ecb({ cipher: badCipher });
+    const input = forge.util.createBuffer();
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    input.putInt32(0);
+    const output = forge.util.createBuffer();
+    assert.throws(() => {
+      mode.decrypt(input, output, false);
+    }, TypeError);
   });
 });

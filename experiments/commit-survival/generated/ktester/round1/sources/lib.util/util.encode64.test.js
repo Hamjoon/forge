@@ -2,65 +2,59 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.encode64', function () {
-  // No special setup/teardown needed for these pure functions,
-  // but the hooks are kept for consistency with the template.
-  before(function () {
-    // runs once before the first test in this block
-  });
+  // No special setup required for these tests
+  before(function () { });
+  beforeEach(function () { });
+  afterEach(function () { });
+  after(function () { });
 
-  beforeEach(function () {
-    // runs before each test in this block
-  });
-
-  afterEach(function () {
-    // runs after each test in this block
-  });
-
-  after(function () {
-    // runs once after the last test in this block
-  });
-
-  it('should encode a simple ASCII string correctly', function () {
-    const input = 'any carnal pleasure.';
-    const expected = 'YW55IGNhcm5hbCBwbGVhc3VyZS4=';
-    const result = node_forge.util.encode64(input);
-    assert.strictEqual(result, expected);
-  });
-
-  it('should encode the string "Man" to "TWFu"', function () {
-    const result = node_forge.util.encode64('Man');
-    assert.strictEqual(result, 'TWFu');
-  });
-
-  it('should return an empty string when given an empty string', function () {
+  it('should return an empty string when encoding an empty input', function () {
     const result = node_forge.util.encode64('');
     assert.strictEqual(result, '');
   });
 
-  it('should insert line breaks when maxline is specified', function () {
-    // Create a long string (multiple of 3 bytes) to ensure predictable line breaks.
-    const repeat = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    const input = repeat.repeat(4); // 64 * 4 = 256 characters
-    const maxline = 64; // force a line break every 64 characters
-
-    const result = node_forge.util.encode64(input, maxline);
-    // The result should contain CRLF (`\r\n`) after every 64 characters,
-    // except possibly the final chunk.
-    const lines = result.split('\r\n');
-    // All lines except possibly the last should be exactly 64 characters long.
-    for (let i = 0; i < lines.length - 1; ++i) {
-      assert.strictEqual(lines[i].length, maxline);
-    }
-    // Re‑encode without maxline and compare after removing line breaks.
-    const expected = node_forge.util.encode64(input);
-    const recombined = lines.join('');
-    assert.strictEqual(recombined, expected);
+  it('should correctly encode a single character', function () {
+    // "f" -> 0x66 -> "Zg=="
+    const result = node_forge.util.encode64('f');
+    assert.strictEqual(result, 'Zg==');
   });
 
-  it('should throw when input is not a string (e.g., undefined)', function () {
-    assert.throws(() => {
-      // Passing undefined will cause `input.length` to be accessed and throw.
-      node_forge.util.encode64(undefined);
-    }, TypeError);
+  it('should correctly encode two characters', function () {
+    // "fo" -> 0x66 0x6f -> "Zm8="
+    const result = node_forge.util.encode64('fo');
+    assert.strictEqual(result, 'Zm8=');
+  });
+
+  it('should correctly encode three characters (no padding)', function () {
+    // "foo" -> "Zm9v"
+    const result = node_forge.util.encode64('foo');
+    assert.strictEqual(result, 'Zm9v');
+  });
+
+  it('should correctly encode four characters (with padding)', function () {
+    // "foob" -> "Zm9vYg=="
+    const result = node_forge.util.encode64('foob');
+    assert.strictEqual(result, 'Zm9vYg==');
+  });
+
+  it('should correctly insert line breaks when maxline is specified', function () {
+    // Input of 12 bytes: "ABCDEFGHIJKL"
+    // Base64 without line breaks: "QUJDREVGR0hJSktM"
+    // With maxline = 8 we expect: "QUJDREVG\r\nR0hJSktM"
+    const input = 'ABCDEFGHIJKL';
+    const expected = 'QUJDREVG\r\nR0hJSktM';
+    const result = node_forge.util.encode64(input, 8);
+    assert.strictEqual(result, expected);
+  });
+
+  it('should handle inputs whose length is not a multiple of 3', function () {
+    // "hello world!" (12 bytes) -> "aGVsbG8gd29ybGQh"
+    // Add one extra byte "X" (13 bytes) -> "aGVsbG8gd29ybGQhWA=="
+    const base = 'hello world!';
+    const resultBase = node_forge.util.encode64(base);
+    assert.strictEqual(resultBase, 'aGVsbG8gd29ybGQh');
+
+    const resultExtra = node_forge.util.encode64(base + 'X');
+    assert.strictEqual(resultExtra, 'aGVsbG8gd29ybGQhWA==');
   });
 });

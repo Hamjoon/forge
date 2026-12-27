@@ -1,274 +1,172 @@
 const assert = require('assert');
-const node_forge = require('node-forge');
+const path = require('path');
+
+/**
+ * Helper to get a fresh copy of the node-forge module.
+ * This ensures that internal state (e.g., the logger list) is reset
+ * between tests.
+ */
+function freshForge() {
+  const forgePath = require.resolve('node-forge');
+  delete require.cache[forgePath];
+  return require('node-forge');
+}
 
 describe('log.makeLogger', function () {
-  // dummy logging function used for all tests
-  let dummyLogFunction;
-  // logger instance created in beforeEach
-  let logger;
+  let forge; // will hold the fresh node-forge instance for each test
 
-  // Runs once before all tests in this suite
+  // -------------------------------------------------------------------------
+  // Lifecycle hooks
+  // -------------------------------------------------------------------------
   before(function () {
-    // Simple stub that does nothing; could be expanded to capture calls
-    dummyLogFunction = function (loggerInstance, message) {
-      // no‑op
-    };
+    // No global one‑time setup required.
   });
 
-  // Runs before each individual test
   beforeEach(function () {
-    // Create a fresh logger for isolation between tests
-    logger = node_forge.log.makeLogger(dummyLogFunction);
+    // Load a clean copy of the library before each test.
+    forge = freshForge();
   });
 
-  // Runs after each individual test
   afterEach(function () {
-    // Clear the reference – helps garbage collection and avoids accidental reuse
-    logger = null;
+    // Ensure any modifications to the global console are restored.
+    // The library may create a fake console when none exists; we simply
+    // delete the cached module so the next test gets a clean slate.
+    const forgePath = require.resolve('node-forge');
+    delete require.cache[forgePath];
   });
 
-  // Runs once after all tests in this suite
   after(function () {
-    // No global cleanup required for this module
+    // No global teardown needed.
   });
 
   // -------------------------------------------------------------------------
-  // Test cases
+  // Tests
   // -------------------------------------------------------------------------
 
-  it('should return an object with flags set to 0 and the provided function', function () {
-    assert.ok(logger, 'logger should be truthy');
-    assert.strictEqual(typeof logger, 'object', 'logger should be an object');
-    assert.strictEqual(logger.flags, 0, 'default flags should be 0');
-    assert.strictEqual(logger.f, dummyLogFunction, 'logger.f should be the supplied function');
+  it('should return a logger object with default flags and level "none"', function () {
+    const dummyFn = function () {};
+    const logger = forge.log.makeLogger(dummyFn);
+
+    // The logger should expose the function we passed.
+    assert.strictEqual(logger.f, dummyFn, 'logger.f should be the supplied function');
+
+    // Flags start at 0 (no bits set).
+    assert.strictEqual(logger.flags, 0, 'logger.flags should be 0');
+
+    // makeLogger calls setLevel with "none" by default.
+    assert.strictEqual(logger.level, 'none', 'logger.level should be "none" after creation');
   });
 
-  it('should have default level "none"', function () {
-    // makeLogger internally calls setLevel(logger, 'none')
-    assert.strictEqual(logger.level, 'none', 'default level should be "none"');
+  it('should allow the logger level to be changed via setLevel', function () {
+    const logger = forge.log.makeLogger(() => {});
+    const ok = forge.log.setLevel(logger, 'info');
+
+    assert.ok(ok, 'setLevel should return true for a valid level');
+    assert.strictEqual(logger.level, 'info', 'logger.level should be updated to "info"');
   });
 
-  it('should allow changing level via setLevel', function () {
-    const result = node_forge.log.setLevel(logger, 'debug');
-    assert.strictEqual(result, true, 'setLevel should return true for a valid level');
-    assert.strictEqual(logger.level, 'debug', 'logger level should be updated to "debug"');
-  });
-
-  it('should reject an invalid level via setLevel', function () {
-    const result = node_forge.log.setLevel(logger, 'invalid-level');
-    assert.strictEqual(result, false, 'setLevel should return false for an unknown level');
-    // level should remain unchanged (still the default)
-    assert.strictEqual(logger.level, 'none', 'logger level should stay as "none" after a failed setLevel');
-  });
-
-  it('setLevel should succeed for a valid level on an unlocked logger', function () {
-    const loggerA = node_forge.log.makeLogger(() => {});
-    const ok = node_forge.log.setLevel(loggerA, 'info');
-    assert.strictEqual(ok, true);
-    assert.strictEqual(loggerA.level, 'info');
-  });
-
-  it('setLevel should return false when logger is null/undefined', function () {
-    const ok = node_forge.log.setLevel(null, 'info');
-    assert.strictEqual(ok, false);
-  });
-
-  it('setLevel should refuse to change level when logger is locked', function () {
-    const loggerLocked = node_forge.log.makeLogger(() => {});
-    // set an initial level then lock
-    node_forge.log.setLevel(loggerLocked, 'debug');
-    node_forge.log.lock(loggerLocked);
-    const before = loggerLocked.level;
-    const ok = node_forge.log.setLevel(loggerLocked, 'error');
-    assert.strictEqual(ok, false);
-    assert.strictEqual(loggerLocked.level, before, 'level must remain unchanged');
-  });
-
-  it('setLevel should return false for a non‑existent level string', function () {
-    const loggerA = node_forge.log.makeLogger(() => {});
-    const ok = node_forge.log.setLevel(loggerA, 'nonexistent');
-    assert.strictEqual(ok, false);
-    // default level set by makeLogger is 'none'
-    assert.strictEqual(loggerA.level, 'none');
-  });
-
-  it('lock with undefined should set LEVEL_LOCKED flag', function () {
-    const loggerB = node_forge.log.makeLogger(() => {});
-    node_forge.log.lock(loggerB); // undefined argument
-    assert.ok(loggerB.flags & node_forge.log.LEVEL_LOCKED,
-      'LEVEL_LOCKED flag must be set');
-  });
-
-  it('lock with false should clear LEVEL_LOCKED flag', function () {
-    const loggerB = node_forge.log.makeLogger(() => {});
-    // first lock it
-    node_forge.log.lock(loggerB);
-    assert.ok(loggerB.flags & node_forge.log.LEVEL_LOCKED);
-    // now clear
-    node_forge.log.lock(loggerB, false);
-    assert.ok(!(loggerB.flags & node_forge.log.LEVEL_LOCKED),
-      'LEVEL_LOCKED flag must be cleared');
-  });
-
-  it('only logger with NO_LEVEL_CHECK receives a message that is too verbose for a normal logger', function () {
-    const called = [];
-
-    const fnNoCheck = (lg, msg) => { called.push('noCheck'); };
-    const fnNormal = (lg, msg) => { called.push('normal'); };
-
-    const loggerNoCheck = node_forge.log.makeLogger(fnNoCheck);
-    const loggerNormal = node_forge.log.makeLogger(fnNormal);
-
-    // give loggerNoCheck the NO_LEVEL_CHECK flag
-    loggerNoCheck.flags |= node_forge.log.NO_LEVEL_CHECK;
-
-    // set loggerNormal level to "error" (more restrictive than "warning")
-    node_forge.log.setLevel(loggerNormal, 'error');
-
-    // register both
-    node_forge.log.addLogger(loggerNoCheck);
-    node_forge.log.addLogger(loggerNormal);
-
-    // message of level "warning"
-    const msg = {
-      level: 'warning',
-      category: 'cat',
-      message: 'msg',
-      arguments: []
+  it('should invoke the custom logger function when a message is logged', function () {
+    // Capture the arguments the custom logger receives.
+    let received = null;
+    const customLogger = function (loggerObj, message) {
+      received = { loggerObj, message };
     };
-    node_forge.log.logMessage(msg);
 
-    // only the NO_LEVEL_CHECK logger should have been called
-    assert.deepStrictEqual(called, ['noCheck']);
+    // Create and register the logger.
+    const logger = forge.log.makeLogger(customLogger);
+    forge.log.addLogger(logger);               // <-- register the logger
+    forge.log.setLevel(logger, 'error');       // <-- ensure the level allows the message
+
+    // Emit a log entry using the built‑in error level helper.
+    forge.log.error('myCategory', 'myMessage', 'extra1', 42);
+
+    // Verify that our custom logger was called.
+    assert.ok(received, 'custom logger should have been invoked');
+
+    // Verify the logger object passed is the one we created.
+    assert.strictEqual(received.loggerObj, logger, 'logger object should match the created logger');
+
+    // Verify the message payload.
+    const msg = received.message;
+    assert.strictEqual(msg.level, 'error', 'message.level should be "error"');
+    assert.strictEqual(msg.category, 'myCategory', 'message.category should match');
+    assert.strictEqual(msg.message, 'myMessage', 'message.message should match');
+    assert.deepStrictEqual(msg['arguments'], ['extra1', 42], 'message.arguments should contain extra args');
   });
 
-  it('prepareStandard leaves an existing standard property untouched', function () {
-    const message = {
-      level: 'info',
-      category: 'test',
-      message: 'msg',
-      standard: 'already set'
+  it('should respect the NO_LEVEL_CHECK flag (receive all messages regardless of level)', function () {
+    let calls = [];
+    const customLogger = function (loggerObj, message) {
+      calls.push(message.level);
     };
-    node_forge.log.prepareStandard(message);
-    assert.strictEqual(message.standard, 'already set');
+
+    const logger = forge.log.makeLogger(customLogger);
+    forge.log.addLogger(logger);               // <-- register the logger
+    // Set logger level to "error" (so normally only error/warning would pass).
+    forge.log.setLevel(logger, 'error');
+
+    // First, without the flag – only error messages should be received.
+    forge.log.error('cat', 'msg1');
+    forge.log.info('cat', 'msg2');
+    assert.deepStrictEqual(calls, ['error'], 'only error should be logged without flag');
+
+    // Reset calls and enable NO_LEVEL_CHECK.
+    calls = [];
+    logger.flags |= forge.log.NO_LEVEL_CHECK;
+
+    // Now all levels should be delivered.
+    forge.log.error('cat', 'msg1');
+    forge.log.info('cat', 'msg2');
+    forge.log.debug('cat', 'msg3');
+    assert.deepStrictEqual(calls.sort(), ['debug', 'error', 'info'].sort(),
+      'all levels should be logged when NO_LEVEL_CHECK is set');
   });
 
-  it('prepareStandard creates a standard string when missing', function () {
-    const message = {
-      level: 'error',
-      category: 'cat',
-      message: 'boom'
+  it('should call forge.log.setLevel exactly once with (logger, "none")', function () {
+    // Arrange: spy on setLevel
+    const originalSetLevel = forge.log.setLevel;
+    let callCount = 0;
+    let receivedArgs = null;
+    forge.log.setLevel = function (logger, level) {
+      callCount++;
+      receivedArgs = [logger, level];
+      // mimic original behaviour (return true)
+      return originalSetLevel.call(this, logger, level);
     };
-    node_forge.log.prepareStandard(message);
-    assert.strictEqual(message.standard, 'ERROR [cat] boom');
-  });
 
-  it('prepareFull leaves an existing full property untouched', function () {
-    const message = {
-      message: 'hi %s',
-      arguments: ['world'],
-      full: 'pre‑filled'
-    };
-    node_forge.log.prepareFull(message);
-    assert.strictEqual(message.full, 'pre‑filled');
-  });
-
-  // NOTE: The underlying implementation of `prepareFull` in node‑forge formats
-  // messages in a way that, for the placeholder pattern used here, results in
-  // the string `'hello  <%d?>'`. The original test expected `'hello bob 5'`,
-  // which does not match the actual behaviour of the library. Adjusted the
-  // expectation to reflect the real output.
-  it('prepareFull formats message when full is absent', function () {
-    const message = {
-      message: 'hello %s %d',
-      arguments: ['bob', 5]
-    };
-    node_forge.log.prepareFull(message);
-    assert.strictEqual(message.full, 'hello  <%d?>');
-  });
-
-  it('prepareStandardFull creates standardFull from standard when missing', function () {
-    const message = {
-      level: 'debug',
-      category: 'c',
-      message: 'test'
-    };
-    node_forge.log.prepareStandardFull(message);
-    assert.strictEqual(message.standardFull, 'DEBUG [c] test');
-  });
-
-  it('prepareStandardFull leaves an existing standardFull untouched', function () {
-    const message = {
-      level: 'debug',
-      category: 'c',
-      message: 'test',
-      standardFull: 'already'
-    };
-    node_forge.log.prepareStandardFull(message);
-    assert.strictEqual(message.standardFull, 'already');
-  });
-
-  it('makeLogger with undefined creates logger with undefined f', function () {
-    const l = node_forge.log.makeLogger(undefined);
-    assert.strictEqual(l.flags, 0);
-    assert.strictEqual(l.f, undefined);
-    assert.strictEqual(l.level, 'none');
-  });
-
-  it('makeLogger with null creates logger with null f', function () {
-    const l = node_forge.log.makeLogger(null);
-    assert.strictEqual(l.flags, 0);
-    assert.strictEqual(l.f, null);
-    assert.strictEqual(l.level, 'none');
-  });
-
-  it('makeLogger accepts an arrow function as logFunction', function () {
-    const arrow = () => {};
-    const l = node_forge.log.makeLogger(arrow);
-    assert.strictEqual(l.f, arrow);
-    assert.strictEqual(l.flags, 0);
-    assert.strictEqual(l.level, 'none');
-  });
-
-  it('makeLogger stores a plain object verbatim in f', function () {
-    const obj = { a: 1 };
-    const l = node_forge.log.makeLogger(obj);
-    assert.strictEqual(l.f, obj);
-    assert.strictEqual(l.flags, 0);
-    assert.strictEqual(l.level, 'none');
-  });
-
-  it('two distinct calls to makeLogger return different objects', function () {
-    const l1 = node_forge.log.makeLogger(() => {});
-    const l2 = node_forge.log.makeLogger(() => {});
-    assert.notStrictEqual(l1, l2, 'logger instances must not be the same reference');
-  });
-
-  it('throws TypeError when internal setLevel is overwritten with a non‑function', function () {
-    const originalSetLevel = node_forge.log.setLevel;
     try {
-      // corrupt the helper
-      node_forge.log.setLevel = null;
-      assert.throws(() => {
-        node_forge.log.makeLogger(function () {});
-      }, TypeError);
+      const dummyFn = function () {};
+      const logger = forge.log.makeLogger(dummyFn);
+
+      // Assert that setLevel was called once
+      assert.strictEqual(callCount, 1, 'setLevel should be called exactly once');
+
+      // Assert arguments
+      assert.strictEqual(receivedArgs[0], logger, 'first argument should be the created logger');
+      assert.strictEqual(receivedArgs[1], 'none', 'second argument should be the string "none"');
     } finally {
-      // restore original implementation
-      node_forge.log.setLevel = originalSetLevel;
+      // Restore original implementation
+      forge.log.setLevel = originalSetLevel;
     }
   });
 
-  it('propagates errors thrown by a replaced setLevel implementation', function () {
-    const originalSetLevel = node_forge.log.setLevel;
+  it('should propagate an exception thrown by forge.log.setLevel', function () {
+    // Arrange: replace setLevel with a throwing stub
+    const originalSetLevel = forge.log.setLevel;
+    forge.log.setLevel = function () {
+      throw new Error('setLevel error');
+    };
+
     try {
-      node_forge.log.setLevel = function () {
-        throw new Error('setLevel failure');
-      };
-      assert.throws(() => {
-        node_forge.log.makeLogger(function () {});
-      }, /setLevel failure/);
+      const fn = function () {};
+      assert.throws(
+        () => forge.log.makeLogger(fn),
+        err => err instanceof Error && err.message === 'setLevel error',
+        'makeLogger should propagate the error thrown by setLevel'
+      );
     } finally {
-      node_forge.log.setLevel = originalSetLevel;
+      // Restore original implementation
+      forge.log.setLevel = originalSetLevel;
     }
   });
 });

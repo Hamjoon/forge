@@ -2,93 +2,95 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.ByteBuffer.prototype.putString', function () {
-  let buf;
+  // the util namespace from the package
+  let util;
 
-  // Runs once before all tests
   before(function () {
-    // No global setup required
+    // expose util for convenience
+    util = node_forge.util;
   });
 
-  // Runs before each test – create a fresh ByteBuffer instance
   beforeEach(function () {
-    // util.ByteBuffer is an alias for ByteStringBuffer
-    buf = new node_forge.util.ByteBuffer();
+    // nothing to set up before each test
   });
 
-  // Runs after each test – clear the buffer (good practice)
   afterEach(function () {
-    // getBytes() clears the buffer, so we use it only when we are done with the
-    // instance. Here we simply discard any remaining data.
-    buf.clear();
-    buf = null;
+    // nothing to clean up after each test
   });
 
-  // Runs once after all tests
   after(function () {
-    // No global teardown required
+    // nothing to clean up after the suite
   });
 
-  it('should return the buffer itself for chaining', function () {
-    const ret = buf.putString('test');
-    assert.strictEqual(ret, buf, 'putString should return the same buffer instance');
-  });
-
-  it('should correctly encode an empty string', function () {
-    buf.putString('');
-    const bytes = buf.getBytes(); // binary string
-    assert.strictEqual(bytes.length, 0, 'Empty string should result in zero bytes');
-  });
-
-  it('should correctly encode a plain ASCII string', function () {
-    const str = 'Hello, Forge!';
-    buf.putString(str);
-    const raw = buf.getBytes(); // binary string
-    const expected = node_forge.util.encodeUtf8(str);
-    assert.strictEqual(raw, expected, 'ASCII string should be UTF‑8 encoded correctly');
-  });
-
-  it('should correctly encode a Unicode string with multibyte characters', function () {
-    const str = '✓ à la mode 🌟';
-    // Expected UTF‑8 binary string
-    const expected = node_forge.util.encodeUtf8(str);
-    buf.putString(str);
-    const raw = buf.getBytes();
-    assert.strictEqual(raw, expected, 'Unicode string should be UTF‑8 encoded correctly');
-  });
-
-  it('should append data when called multiple times', function () {
-    const first = 'first';
-    const second = 'second';
-    buf.putString(first);
-    buf.putString(second);
-    const raw = buf.getBytes();
-    const expected = node_forge.util.encodeUtf8(first + second);
-    assert.strictEqual(raw, expected, 'Subsequent putString calls should append data');
-  });
-
-  it('should not modify previously written data when appending', function () {
-    const part1 = 'ABC';
-    const part2 = '123';
-    buf.putString(part1);
-    // Capture state after first write without clearing the buffer.
-    const snapshot = buf.data; // internal buffer string (does not modify state)
-    buf.putString(part2);
-    const final = buf.getBytes(); // now we retrieve and clear the whole content
-    const expected = node_forge.util.encodeUtf8(part1 + part2);
-    assert.strictEqual(final, expected, 'Final buffer should contain concatenated UTF‑8 data');
-    // Ensure the snapshot was exactly the UTF‑8 of part1
-    assert.strictEqual(snapshot, node_forge.util.encodeUtf8(part1), 'Snapshot should match first part only');
-  });
-
-  it('should propagate an error when encoding an unmatched high surrogate', function () {
-    // The string contains a lone high surrogate (U+D800) which is invalid UTF‑16.
-    const malformed = '\uD800';
-    // encodeUtf8 (used internally) throws a URIError for such input.
-    assert.throws(
-      () => { buf.putString(malformed); },
-      // Accept either the specific URIError or a generic Error.
-      err => err instanceof URIError || err instanceof Error,
-      'putString should throw when given a malformed UTF‑16 surrogate pair'
+  it('should be a function on the prototype', function () {
+    assert.strictEqual(
+      typeof util.ByteStringBuffer.prototype.putString,
+      'function',
+      'putString should be defined as a prototype method'
     );
+  });
+
+  it('should UTF‑8 encode a plain ASCII string', function () {
+    const buf = new util.ByteBuffer();
+    const input = 'Hello, world!';
+    const ret = buf.putString(input);
+
+    // method should be chainable
+    assert.strictEqual(ret, buf, 'putString should return the buffer (chainable)');
+
+    // internal binary representation should match encodeUtf8
+    const expectedBinary = util.encodeUtf8(input);
+    assert.strictEqual(buf.bytes(), expectedBinary, 'binary data should equal UTF‑8 encoding');
+
+    // toString should decode back to the original string
+    assert.strictEqual(buf.toString(), input, 'decoded string should equal original');
+  });
+
+  it('should correctly encode multibyte UTF‑8 characters', function () {
+    const buf = new util.ByteBuffer();
+    const input = '✓ é 🚀';
+    buf.putString(input);
+
+    // verify binary data against util.encodeUtf8
+    const expectedBinary = util.encodeUtf8(input);
+    assert.strictEqual(buf.bytes(), expectedBinary, 'binary data should match UTF‑8 encoding of multibyte string');
+
+    // round‑trip via toString
+    assert.strictEqual(buf.toString(), input, 'decoded string should equal original multibyte string');
+  });
+
+  it('should append when called multiple times', function () {
+    const buf = new util.ByteBuffer();
+    const part1 = 'Hello';
+    const part2 = ' ';
+    const part3 = 'World';
+    buf.putString(part1).putString(part2).putString(part3);
+
+    const combined = part1 + part2 + part3;
+    assert.strictEqual(buf.toString(), combined, 'buffer should contain concatenated string');
+    assert.strictEqual(buf.bytes(), util.encodeUtf8(combined), 'binary data should be concatenated UTF‑8');
+  });
+
+  it('should work when the buffer is created with initial data', function () {
+    // initialise buffer with some raw bytes (binary string)
+    const init = util.encodeUtf8('Init: ');
+    const buf = new util.ByteBuffer(init);
+    const extra = 'payload';
+    buf.putString(extra);
+
+    const expected = 'Init: ' + extra;
+    assert.strictEqual(buf.toString(), expected, 'buffer should contain initial data plus appended string');
+    assert.strictEqual(buf.bytes(), util.encodeUtf8(expected), 'binary data should reflect both parts');
+  });
+
+  it('should handle empty string without altering the buffer', function () {
+    const buf = new util.ByteBuffer();
+    buf.putString('first');
+    const before = buf.bytes();
+    buf.putString('');
+    const after = buf.bytes();
+
+    assert.strictEqual(before, after, 'empty string should not change the buffer content');
+    assert.strictEqual(buf.toString(), 'first', 'decoded string should remain unchanged');
   });
 });

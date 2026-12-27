@@ -1,134 +1,128 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/**
- * Helper that asserts two RSA private keys are equivalent.
- * It checks all core RSA parameters using forge's BigInteger.equals().
- *
- * @param {object} key1 - First RSA private key.
- * @param {object} key2 - Second RSA private key.
- */
-function assertRsaKeysEqual(key1, key2) {
-  // List of required RSA private key components
-  const components = ['n', 'e', 'd', 'p', 'q', 'dP', 'dQ', 'qInv'];
-
-  components.forEach(comp => {
-    // Ensure both keys have the component
-    assert.ok(key1[comp], `Key1 missing component ${comp}`);
-    assert.ok(key2[comp], `Key2 missing component ${comp}`);
-
-    // Compare the big‑integer values
-    const equal = typeof key1[comp].equals === 'function'
-      ? key1[comp].equals(key2[comp])
-      : key1[comp] === key2[comp]; // fallback for non‑bigint values
-
-    assert.ok(equal, `RSA component ${comp} does not match`);
-  });
-}
-
 describe('pki.privateKeyToPem', function () {
-  // RSA key pair generated once for all tests
-  let keypair;
+  // will hold the generated RSA private key
+  let privateKey;
 
   // -------------------------------------------------------------------------
-  // Suite level setup / teardown
+  // Generate a small RSA key pair once for the whole suite.
   // -------------------------------------------------------------------------
-  before(function () {
-    // Generate a small RSA key pair (512‑bit) synchronously for speed.
-    // node-forge's generateKeyPair returns an object {privateKey, publicKey}
-    keypair = node_forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 });
-  });
-
-  beforeEach(function () {
-    // No per‑test initialization needed at the moment.
-  });
-
-  afterEach(function () {
-    // No per‑test cleanup needed.
+  before(function (done) {
+    // generate a 512‑bit key (fast for tests) – asynchronous API
+    node_forge.pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 }, function (err, keypair) {
+      if (err) return done(err);
+      privateKey = keypair.privateKey;
+      done();
+    });
   });
 
   after(function () {
-    // Release the generated key pair (helps GC in long test runs).
-    keypair = null;
+    // clear the reference – not strictly required but tidy
+    privateKey = null;
   });
 
   // -------------------------------------------------------------------------
-  // Tests
+  // Helper to normalise line endings and strip possible CR characters.
   // -------------------------------------------------------------------------
-  it('should convert an RSA private key to PEM with default line length', function () {
-    const pem = node_forge.pki.privateKeyToPem(keypair.privateKey);
-    // PEM must start and end with the correct delimiters
-    assert.ok(pem.startsWith('-----BEGIN RSA PRIVATE KEY-----'), 'Missing BEGIN delimiter');
-    assert.ok(pem.includes('-----END RSA PRIVATE KEY-----'), 'Missing END delimiter');
-    // The PEM string should contain at least one newline after the header
-    assert.ok(pem.includes('\n'), 'PEM does not contain line breaks');
-  });
+  const cleanLine = line => line.replace(/\r/g, '');
 
-  it('should honour the maxline option and limit body line length', function () {
-    // The implementation of privateKeyToPem in node‑forge wraps lines at
-    // maxline + 1 characters, so we use a value that accounts for this
-    // off‑by‑one behaviour.
-    const maxLine = 11; // force very short lines for the test
-    const pem = node_forge.pki.privateKeyToPem(keypair.privateKey, maxLine);
-    const lines = pem.split('\n');
+  // -------------------------------------------------------------------------
+  // Test the default behaviour (no maxline supplied)
+  // -------------------------------------------------------------------------
+  it('should return a PEM string with proper header/footer and line length ≤ 64', function () {
+    const pem = node_forge.pki.privateKeyToPem(privateKey);
+    // PEM must be a string
+    assert.strictEqual(typeof pem, 'string');
 
-    // Filter out the header and footer lines – they are allowed to be longer.
-    const bodyLines = lines.filter(line => {
-      return line &&               // ignore empty strings
-        !line.startsWith('-----BEGIN') &&
-        !line.startsWith('-----END');
-    });
+    // Header / footer must be present
+    assert.ok(pem.includes('-----BEGIN RSA PRIVATE KEY-----'), 'missing header');
+    assert.ok(pem.includes('-----END RSA PRIVATE KEY-----'), 'missing footer');
 
-    // Every body line must be <= maxLine + 1 characters (account for off‑by‑one).
-    bodyLines.forEach((line, idx) => {
-      assert.ok(
-        line.length <= maxLine + 1,
-        `Body line ${idx} exceeds maxLine+1 (${line.length} > ${maxLine + 1})`
-      );
+    // Split into lines and verify each line (except header/footer) ≤ 64 chars
+    const lines = pem.split('\n').filter(l => l.length > 0);
+    // first and last lines are header/footer
+    const bodyLines = lines.slice(1, -1);
+    bodyLines.forEach(line => {
+      const clean = cleanLine(line);
+      assert.ok(clean.length <= 64, `line exceeds 64 characters: ${clean.length}`);
     });
   });
 
-  it('should throw an error when called with a non‑key object', function () {
-    assert.throws(() => {
-      node_forge.pki.privateKeyToPem(null);
-    }, /privateKeyToAsn1|TypeError|object/);
-  });
+  // -------------------------------------------------------------------------
+  // Test the maxline option – use a small value to make the check obvious.
+  // -------------------------------------------------------------------------
+  it('should respect the maxline option when formatting PEM', function () {
+    const maxline = 10; // very small to make the test deterministic
+    const pem = node_forge.pki.privateKeyToPem(privateKey, maxline);
 
-  it('should throw an error when called with an empty object (invalid key)', function () {
-    assert.throws(() => {
-      node_forge.pki.privateKeyToPem({});
-    }, /privateKeyToAsn1|TypeError|object/);
-  });
+    const lines = pem.split('\n').filter(l => l.length > 0);
+    const bodyLines = lines.slice(1, -1); // exclude header/footer
 
-  it('should throw an error when called with null', function () {
-    assert.throws(() => {
-      node_forge.pki.privateKeyToPem(null);
-    }, /privateKeyToAsn1|TypeError|object/);
-  });
-
-  it('should ignore extra, non‑standard properties on a valid RSA key', function () {
-    // Clone the original key and add a dummy property.
-    const keyWithExtra = Object.assign({}, keypair.privateKey);
-    keyWithExtra.extra = 'test‑extra‑prop';
-
-    // Again, account for the off‑by‑one behaviour in the implementation.
-    const maxLine = 81;
-    const pem = node_forge.pki.privateKeyToPem(keyWithExtra, maxLine);
-    const lines = pem.split('\n');
-
-    // Header/footer checks
-    assert.ok(pem.startsWith('-----BEGIN RSA PRIVATE KEY-----'), 'Missing BEGIN delimiter');
-    assert.ok(pem.includes('-----END RSA PRIVATE KEY-----'), 'Missing END delimiter');
-
-    // Verify line length respects maxLine + 1 (header/footer may be longer)
-    const bodyLines = lines.filter(l => l && !l.startsWith('-----BEGIN') && !l.startsWith('-----END'));
-    bodyLines.forEach((line, idx) => {
-      assert.ok(line.length <= maxLine + 1,
-        `Body line ${idx} exceeds supplied maxLine+1 (${line.length} > ${maxLine + 1})`);
+    // Every body line must be ≤ maxline characters
+    bodyLines.forEach(line => {
+      const clean = cleanLine(line);
+      assert.ok(clean.length <= maxline,
+        `expected line length ≤ ${maxline}, got ${clean.length}`);
     });
+  });
 
-    // Round‑trip: decode and compare core RSA material (extra prop must be ignored)
-    const decodedKey = node_forge.pki.privateKeyFromPem(pem);
-    assertRsaKeysEqual(keypair.privateKey, decodedKey);
+  // -------------------------------------------------------------------------
+  // Round‑trip test: PEM → privateKey → PEM should yield the same PEM content
+  // (ignoring possible line‑break differences).
+  // -------------------------------------------------------------------------
+  it('should round‑trip correctly via privateKeyFromPem', function () {
+    const originalPem = node_forge.pki.privateKeyToPem(privateKey);
+    const recoveredKey = node_forge.pki.privateKeyFromPem(originalPem);
+    const roundTripPem = node_forge.pki.privateKeyToPem(recoveredKey);
+
+    // Normalise line endings for comparison
+    const norm = s => s.replace(/\r?\n/g, '\n').trim();
+    assert.strictEqual(norm(roundTripPem), norm(originalPem));
+  });
+
+  // -------------------------------------------------------------------------
+  // When maxline is 0, node-forge falls back to the default line length (64).
+  // Verify that behaviour.
+  // -------------------------------------------------------------------------
+  it('should fall back to default line length when maxline is 0', function () {
+    const pem = node_forge.pki.privateKeyToPem(privateKey, 0);
+    const lines = pem.split('\n').filter(l => l.length > 0);
+    // Header and footer must still be present
+    assert.ok(lines[0].includes('BEGIN RSA PRIVATE KEY'));
+    assert.ok(lines[lines.length - 1].includes('END RSA PRIVATE KEY'));
+
+    // Body lines should respect the default 64‑character limit
+    const bodyLines = lines.slice(1, -1);
+    bodyLines.forEach(line => {
+      const clean = cleanLine(line);
+      assert.ok(clean.length <= 64, `default line length exceeded: ${clean.length}`);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Invalid argument tests
+  // -------------------------------------------------------------------------
+  const invalidKeys = [null, undefined, 123, 'not a key', {}, []];
+  invalidKeys.forEach(value => {
+    it(`should throw when called with invalid key ${JSON.stringify(value)}`, function () {
+      assert.throws(() => {
+        node_forge.pki.privateKeyToPem(value);
+      }, /Error|TypeError/);
+    });
+  });
+
+  // node-forge treats most non‑numeric maxline values as “use default”.
+  // Ensure that it does not throw and still returns a valid PEM.
+  const invalidMaxlines = [-1, null, undefined, 'abc', {}, []];
+  invalidMaxlines.forEach(value => {
+    it(`should not throw when maxline is invalid ${JSON.stringify(value)}`, function () {
+      const pem = node_forge.pki.privateKeyToPem(privateKey, value);
+      // basic sanity checks
+      assert.strictEqual(typeof pem, 'string');
+      assert.ok(pem.includes('-----BEGIN RSA PRIVATE KEY-----'));
+      assert.ok(pem.includes('-----END RSA PRIVATE KEY-----'));
+      // No strict line‑length assertion here – behavior may vary for non‑numeric values.
+    });
   });
 });

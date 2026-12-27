@@ -1,226 +1,173 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
-/**
- * Helper that runs a list of test cases.
- *
- * Each case provides:
- *   - input: an array of objects { parameter, value } where `value` is a string
- *            that can be evaluated to obtain the actual argument.
- *   - expected: the value we expect from `bytesToIPv4` (or the stringified error).
- *   - description: a human‑readable description used for the assertion message.
- *
- * The function is called from inside an existing `it` block, so it must **not**
- * create additional Mocha tests. It simply iterates over the cases and performs
- * assertions.
- */
-function runCases(cases) {
-  cases.forEach(({ input, expected, description }) => {
-    // Evaluate each supplied value string to obtain the real argument.
-    const args = input.map(p => eval(p.value));
-
-    let actual;
-    try {
-      // The function under test expects a single argument (the bytes string).
-      actual = node_forge.util.bytesToIPv4(...args);
-    } catch (e) {
-      // If the function throws, compare the stringified error.
-      actual = e.toString();
-    }
-
-    // Use the description as the assertion message for easier debugging.
-    assert.strictEqual(actual, expected, description);
-  });
-}
-
 describe('util.bytesToIPv4', function () {
-  // No special setup required for this function, but the hooks are kept
-  // for consistency with the provided template.
+  // No special global setup is required for these tests
+  before(function () {});
 
-  before(function () {
-    // runs once before all tests
-  });
+  beforeEach(function () {});
 
-  beforeEach(function () {
-    // runs before each test
-  });
+  afterEach(function () {});
 
-  afterEach(function () {
-    // runs after each test
-  });
-
-  after(function () {
-    // runs once after all tests
-  });
+  after(function () {});
 
   it('should convert a 4‑byte binary string to the correct IPv4 dotted notation', function () {
-    // Construct a binary string representing the IPv4 address 192.168.1.10
-    const bytes = String.fromCharCode(192, 168, 1, 10);
-    const result = node_forge.util.bytesToIPv4(bytes);
-    assert.strictEqual(result, '192.168.1.10');
+    // 192.168.0.1 -> [192,168,0,1]
+    const bytes = String.fromCharCode(192, 168, 0, 1);
+    const ip = node_forge.util.bytesToIPv4(bytes);
+    assert.strictEqual(ip, '192.168.0.1');
   });
 
-  it('should return null for input that is not exactly 4 bytes (empty string)', function () {
-    const result = node_forge.util.bytesToIPv4('');
+  it('should work with a Node Buffer converted to a binary string', function () {
+    // 10.0.0.255 -> [10,0,0,255]
+    const buf = Buffer.from([10, 0, 0, 255]); // Node Buffer
+    const binary = buf.toString('binary');   // forge expects a binary‑encoded string
+    const ip = node_forge.util.bytesToIPv4(binary);
+    assert.strictEqual(ip, '10.0.0.255');
+  });
+
+  it('should return null when the input length is not exactly 4 bytes (too short)', function () {
+    const short = String.fromCharCode(127, 0, 0); // only 3 bytes
+    const result = node_forge.util.bytesToIPv4(short);
     assert.strictEqual(result, null);
   });
 
-  it('should return null for input that is longer than 4 bytes', function () {
-    // 5‑byte string – extra byte should cause a null result
-    const bytes = String.fromCharCode(10, 20, 30, 40, 50);
-    const result = node_forge.util.bytesToIPv4(bytes);
+  it('should return null when the input length is not exactly 4 bytes (too long)', function () {
+    const long = String.fromCharCode(127, 0, 0, 1, 2); // 5 bytes
+    const result = node_forge.util.bytesToIPv4(long);
     assert.strictEqual(result, null);
   });
 
-  it('should correctly handle byte values at the extremes (0 and 255)', function () {
-    const bytes = String.fromCharCode(0, 255, 0, 255);
-    const result = node_forge.util.bytesToIPv4(bytes);
-    assert.strictEqual(result, '0.255.0.255');
+  it('should correctly handle the edge case of 0.0.0.0', function () {
+    const zeroBytes = String.fromCharCode(0, 0, 0, 0);
+    const ip = node_forge.util.bytesToIPv4(zeroBytes);
+    assert.strictEqual(ip, '0.0.0.0');
   });
 
-  it('should treat non‑string inputs as having a length property and still return null', function () {
-    // Passing an object that is not a binary string; the function checks .length,
-    // which will be undefined, causing the length check to fail and return null.
-    const result = node_forge.util.bytesToIPv4({}); // not a string
-    assert.strictEqual(result, null);
+  it('should correctly handle the edge case of 255.255.255.255', function () {
+    const maxBytes = String.fromCharCode(255, 255, 255, 255);
+    const ip = node_forge.util.bytesToIPv4(maxBytes);
+    assert.strictEqual(ip, '255.255.255.255');
   });
 
-  it('should correctly convert valid IPv4 bytes and reject invalid lengths', function () {
+  it('should handle the basic test cases for util.bytesToIPv4', function () {
     const cases = [
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(192,168,0,1)' }],
-        expected: '192.168.0.1',
-        description: 'Valid IPv4 address – 4 bytes representing 192.168.0.1 should be converted to the dotted‑decimal string.'
+        description: 'Valid IPv4 bytes (192.168.1.1) – length is exactly 4, so the function should convert each byte via charCodeAt and join with dots.',
+        input: "\"\\u00C0\\u00A8\\u0001\\u0001\"",
+        expected: "192.168.1.1"
       },
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(10,0,0)' }],
-        expected: null,
-        description: 'Invalid length – only 3 bytes are supplied, so the function must return null.'
+        description: 'Invalid length (3 bytes) – the length check fails and the function returns null.',
+        input: "\"\\u007F\\u0000\\u0000\"",
+        expected: null
       },
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(1,2,3,4,5)' }],
-        expected: null,
-        description: 'Invalid length – more than 4 bytes are supplied, the function should return null.'
+        description: 'Invalid length (5 bytes) – the length check fails and the function returns null.',
+        input: "\"\\u007F\\u0000\\u0000\\u0001\\u0002\"",
+        expected: null
       },
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(255,0,128,1)' }],
-        expected: '255.0.128.1',
-        description: 'Edge byte values – test that bytes with values >127 are correctly converted to their decimal representation.'
+        description: 'Four-byte string with char codes >255 – the function does not validate octet range, it simply returns the numeric values joined by dots.',
+        input: "\"\\u012C\\u0190\\u01F4\\u0258\"",
+        expected: "300.400.500.600"
       },
       {
-        input: [{ parameter: 'bytes', value: '""' }],
-        expected: null,
-        description: 'Empty string – length is 0, which is not 4, so the function must return null.'
+        description: 'Empty string (length 0) – length check fails, function returns null.',
+        input: "\"\"",
+        expected: null
       },
       {
-        input: [{ parameter: 'bytes', value: 'null' }],
-        // Updated to match the actual error message produced by Node.js
-        expected: 'TypeError: Cannot read properties of null (reading \'length\')',
-        description: 'Null input – accessing `bytes.length` throws a TypeError; the test verifies that the exception is propagated.'
-      },
-      {
-        input: [{ parameter: 'bytes', value: 'undefined' }],
-        // Updated to match the actual error message produced by Node.js
-        expected: 'TypeError: Cannot read properties of undefined (reading \'length\')',
-        description: 'Undefined input – similar to null, accessing `bytes.length` throws a TypeError.'
+        description: 'Non‑string object with length 4 – charCodeAt is not a function, so a TypeError is thrown.',
+        input: "[1,2,3,4]",
+        expected: "TypeError"
       }
     ];
-    runCases(cases);
+
+    cases.forEach(({description, input, expected}) => {
+      // eslint-disable-next-line no-eval
+      const bytes = eval(input); // evaluate the literal / expression
+      if (expected === 'TypeError' || expected === 'Error') {
+        const ExpectedCtor = expected === 'TypeError' ? TypeError : Error;
+        assert.throws(() => node_forge.util.bytesToIPv4(bytes), ExpectedCtor,
+          `Expected ${expected} for case: ${description}`);
+      } else {
+        const result = node_forge.util.bytesToIPv4(bytes);
+        assert.strictEqual(result, expected,
+          `Unexpected result for case: ${description}`);
+      }
+    });
   });
 
-  it('should handle additional valid IPv4 byte patterns', function () {
+  it('should handle additional edge cases for util.bytesToIPv4', function () {
     const cases = [
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(0,0,0,0)' }],
-        expected: '0.0.0.0',
-        description: 'All‑zero address – verifies that four zero bytes are correctly rendered as "0.0.0.0".'
+        description: 'All zero bytes should be converted to the IPv4 string "0.0.0.0".',
+        input: "\"\\u0000\\u0000\\u0000\\u0000\"",
+        expected: "0.0.0.0"
       },
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(255,255,255,255)' }],
-        expected: '255.255.255.255',
-        description: 'All‑255 address – checks handling of the maximum byte value for each octet.'
+        description: 'Maximum octet values (255) should be correctly joined, yielding "255.255.255.255".',
+        input: "\"\\u00FF\\u00FF\\u00FF\\u00FF\"",
+        expected: "255.255.255.255"
       },
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(300,400,500,600)' }],
-        expected: '300.400.500.600',
-        description: 'Byte values > 255 – `String.fromCharCode` can produce code points > 255; the function simply uses `charCodeAt`, so the numeric values are returned unchanged.'
+        description: 'ASCII characters are converted via their char codes (65‑68) and joined with dots.',
+        input: "\"ABCD\"",
+        expected: "65.66.67.68"
       },
       {
-        input: [{ parameter: 'bytes', value: 'String.fromCharCode(0xD800,0xDC00,0,0)' }],
-        expected: '55296.56320.0.0',
-        description: 'Surrogate pair code units – tests that characters outside the BMP (high/low surrogate) are treated as ordinary numeric octets.'
+        description: 'A String object wrapper behaves like a primitive string; the function should still return the correct IPv4 address.',
+        input: "new String('\\u00C0\\u00A8\\u0001\\u0001')",
+        expected: "192.168.1.1"
       },
       {
-        input: [{ parameter: 'bytes', value: 'new String(String.fromCharCode(192,168,0,1))' }],
-        expected: '192.168.0.1',
-        description: 'String object wrapper – ensures that a `String` object (not a primitive) works the same way.'
+        description: 'An object that mimics a string by providing `length` and a `charCodeAt` method should be accepted.',
+        input: "({length:4, charCodeAt:function(i){return [10,20,30,40][i];}})",
+        expected: "10.20.30.40"
       }
     ];
-    runCases(cases);
+
+    cases.forEach(({description, input, expected}) => {
+      // eslint-disable-next-line no-eval
+      const bytes = eval(input);
+      const result = node_forge.util.bytesToIPv4(bytes);
+      assert.strictEqual(result, expected,
+        `Unexpected result for case: ${description}`);
+    });
   });
 
-  it('should propagate type errors for unsupported input types', function () {
+  it('should correctly propagate exception scenarios for util.bytesToIPv4', function () {
     const cases = [
       {
-        input: [{ parameter: 'bytes', value: 'new Buffer([192,168,0,1])' }],
-        expected: 'TypeError: bytes.charCodeAt is not a function',
-        description: 'Node.js Buffer – has a `length` property but no `charCodeAt` method; the call throws a TypeError.'
+        description: 'Passing `null` causes a TypeError when the function tries to read `bytes.length`.',
+        input: "null",
+        expected: "TypeError"
       },
       {
-        input: [{ parameter: 'bytes', value: '1234' }],
-        // The function returns null for numbers because the length check fails.
-        expected: null,
-        description: 'Number input – accessing `bytes.length` on a primitive number does not throw; the function returns null.'
+        description: 'Passing `undefined` also triggers a TypeError on the `bytes.length` access.',
+        input: "undefined",
+        expected: "TypeError"
       },
       {
-        input: [{ parameter: 'bytes', value: '[]' }],
-        // The function returns null for empty arrays (length !== 4).
-        expected: null,
-        description: 'Array input – arrays have a `length` property but lack `charCodeAt`; the length check fails and the function returns null.'
-      }
-    ];
-    runCases(cases);
-  });
-
-  it('should bubble up errors thrown by a custom length getter', function () {
-    const cases = [
+        description: 'A function with four declared parameters has `length === 4`, but lacks a `charCodeAt` method, resulting in a TypeError inside the loop.',
+        // Wrapped in parentheses to make it a valid expression for eval
+        input: "(function(a,b,c,d){})",
+        expected: "TypeError"
+      },
       {
-        input: [{
-          parameter: 'bytes',
-          value: `(function(){ var o = {}; Object.defineProperty(o, 'length', { get: function(){ throw new Error('Length getter error'); } }); return o; })()`
-        }],
-        expected: 'Error: Length getter error',
-        description: 'Length accessor throws – the getter for `bytes.length` throws an Error, which should propagate out of the function.'
+        description: 'An object that provides `length` and `charCodeAt` but throws an error from `charCodeAt` propagates that Error.',
+        input: "({length:4, charCodeAt:function(i){throw new Error('boom');}})",
+        expected: "Error"
       }
     ];
-    runCases(cases);
-  });
 
-  it('should raise a TypeError when bytes.charCodeAt is not callable', function () {
-    const cases = [
-      {
-        input: [{
-          parameter: 'bytes',
-          value: `(function(){ return { length:4, charCodeAt: 123 }; })()`
-        }],
-        expected: 'TypeError: bytes.charCodeAt is not a function',
-        description: '`bytes.charCodeAt` exists but is not callable (a number). Invoking it as a function must raise a TypeError.'
-      }
-    ];
-    runCases(cases);
-  });
-
-  it('should propagate errors thrown inside bytes.charCodeAt', function () {
-    const cases = [
-      {
-        input: [{
-          parameter: 'bytes',
-          value: `(function(){ return { length:4, charCodeAt: function(){ throw new Error('charCodeAt error'); } }; })()`
-        }],
-        expected: 'Error: charCodeAt error',
-        description: '`bytes.charCodeAt` is a function that throws an Error when called; the error should bubble up unchanged.'
-      }
-    ];
-    runCases(cases);
+    cases.forEach(({description, input, expected}) => {
+      // eslint-disable-next-line no-eval
+      const bytes = eval(input);
+      const ExpectedCtor = expected === 'TypeError' ? TypeError : Error;
+      assert.throws(() => node_forge.util.bytesToIPv4(bytes), ExpectedCtor,
+        `Expected ${expected} for case: ${description}`);
+    });
   });
 });

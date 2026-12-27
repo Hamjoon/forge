@@ -1,120 +1,106 @@
 const assert = require('assert');
 const jsbn = require('node-forge/lib/jsbn');
-// No additional external dependencies are required.
-
-function createMock(value) {
-  if (value && typeof value === 'object' && value.mockRng) {
-    // Currently we only need a zero‑byte RNG
-    if (value.mockRng === 'zeroBytes') {
-      return {
-        nextBytes: function (arr) {
-          for (let i = 0; i < arr.length; ++i) arr[i] = 0;
-        }
-      };
-    }
-    // Extend with other deterministic behaviours if required
-    throw new Error(`Unsupported mockRng type: ${value.mockRng}`);
-  }
-  return value;
-}
+// The BigInteger constructor is exported as jsbn.BigInteger
+const BigInteger = jsbn.BigInteger;
 
 describe('BigInteger', function () {
-  // Shared variables for the suite
-  let a, b, c;
-
-  // Runs once before the entire suite
+  // Runs once before all tests
   before(function () {
-    // Ensure the module is loaded correctly
-    assert.ok(jsbn);
-    assert.ok(jsbn.BigInteger, 'BigInteger constructor should be exported');
+    // No global setup required for jsbn
   });
 
-  // Runs before each test case
+  // Runs before each test
   beforeEach(function () {
-    // Fresh instances for each test to avoid cross‑test contamination
-    // Use string + radix constructors to avoid the RNG requirement of the numeric constructor
-    a = new jsbn.BigInteger('12345', 10);          // from a number represented as a string
-    b = new jsbn.BigInteger('ff', 16);            // from a hex string
-    c = new jsbn.BigInteger();                    // empty (null) constructor
+    // Nothing to initialise per‑test at the moment
   });
 
-  // Runs after each test case
+  // Runs after each test
   afterEach(function () {
-    // Explicitly clear references (helpful for memory‑intensive tests)
-    a = b = c = null;
+    // No per‑test cleanup needed
   });
 
-  // Runs once after the entire suite
+  // Runs once after all tests
   after(function () {
-    // No global teardown needed for this simple suite
+    // No global teardown required
   });
 
-  // ----- Basic construction tests -----
-  it('should construct from a number correctly', function () {
-    assert.strictEqual(a.toString(10), '12345');
+  // ----- Basic construction & string conversion -----
+  it('should create a BigInteger from a decimal number and convert back to string', function () {
+    const bi = new BigInteger(12345);
+    assert.strictEqual(bi.toString(10), '12345');
   });
 
-  it('should construct from a string with radix', function () {
-    // "ff" in base 16 is 255 in decimal
-    assert.strictEqual(b.toString(10), '255');
+  it('should create a BigInteger from a decimal string', function () {
+    const bi = new BigInteger('9876543210', 10);
+    assert.strictEqual(bi.toString(10), '9876543210');
   });
 
-  it('should handle an empty constructor without throwing', function () {
-    // An empty BigInteger should represent 0
-    assert.strictEqual(c.toString(10), '0');
+  it('should create a BigInteger from a hexadecimal string', function () {
+    const hex = 'deadbeef';
+    const bi = new BigInteger(hex, 16);
+    assert.strictEqual(bi.toString(16), hex);
   });
 
-  // ----- Arithmetic tests -----
-  it('should add two BigIntegers correctly', function () {
-    const sum = a.add(b); // 12345 + 255 = 12600
-    assert.strictEqual(sum.toString(10), '12600');
+  // ----- Arithmetic operations -----
+  it('should correctly add two positive integers', function () {
+    const a = new BigInteger('123', 10);
+    const b = new BigInteger('456', 10);
+    const sum = a.add(b);
+    assert.strictEqual(sum.toString(10), '579');
   });
 
-  it('should subtract correctly', function () {
-    const diff = a.subtract(b); // 12345 - 255 = 12090
-    assert.strictEqual(diff.toString(10), '12090');
+  it('should correctly subtract a larger integer from a smaller one (negative result)', function () {
+    const a = new BigInteger('1000', 10);
+    const b = new BigInteger('1500', 10);
+    const diff = a.subtract(b);
+    // Result should be negative: "-500"
+    assert.strictEqual(diff.toString(10), '-500');
   });
 
-  it('should multiply correctly', function () {
-    const prod = a.multiply(b); // 12345 * 255 = 3147975
-    assert.strictEqual(prod.toString(10), '3147975');
+  it('should correctly multiply two integers', function () {
+    const a = new BigInteger('1234', 10);
+    const b = new BigInteger('5678', 10);
+    const prod = a.multiply(b);
+    assert.strictEqual(prod.toString(10), (1234 * 5678).toString());
   });
 
-  // ----- Comparison tests -----
-  it('should compare correctly', function () {
-    assert.strictEqual(a.compareTo(b) > 0, true); // 12345 > 255
-    assert.strictEqual(b.compareTo(a) < 0, true);
-    assert.strictEqual(a.compareTo(a), 0);
+  // ----- Modulus and modular exponentiation -----
+  it('should compute a simple modulus', function () {
+    const a = new BigInteger('100', 10);
+    const m = new BigInteger('7', 10);
+    const r = a.mod(m);
+    assert.strictEqual(r.toString(10), '2');
   });
 
-  // ----- Bit‑length and bit‑operations tests -----
-  it('should report correct bit length', function () {
-    // 12345 in binary is 11000000111001 → 14 bits
-    assert.strictEqual(a.bitLength(), 14);
-  });
-
-  it('should correctly perform left shift', function () {
-    const shifted = a.shiftLeft(2); // multiply by 4
-    assert.strictEqual(shifted.toString(10), (12345 * 4).toString());
-  });
-
-  it('should correctly perform right shift', function () {
-    const shifted = a.shiftRight(1); // integer divide by 2
-    assert.strictEqual(shifted.toString(10), Math.floor(12345 / 2).toString());
-  });
-
-  // ----- Modulo and exponentiation tests -----
-  it('should compute modulus correctly', function () {
-    const mod = a.mod(b); // 12345 % 255 = 60
-    assert.strictEqual(mod.toString(10), '60');
-  });
-
-  it('should compute modular exponentiation (modPow) correctly', function () {
-    // 2^10 mod 1000 = 24
-    const base = new jsbn.BigInteger('2', 10);
-    const exp = new jsbn.BigInteger('10', 10);
-    const mod = new jsbn.BigInteger('1000', 10);
+  it('should compute modular exponentiation (modPow)', function () {
+    // 4^13 mod 497 = 445 (classic RSA example)
+    const base = new BigInteger('4', 10);
+    const exp = new BigInteger('13', 10);
+    const mod = new BigInteger('497', 10);
     const result = base.modPow(exp, mod);
-    assert.strictEqual(result.toString(10), '24');
+    assert.strictEqual(result.toString(10), '445');
+  });
+
+  // ----- Bit length and sign handling -----
+  it('should report correct bit length for a known value', function () {
+    const bi = new BigInteger('1024', 10); // 2^10
+    assert.strictEqual(bi.bitLength(), 11); // because 1024 = 2^10, bitLength = 11 (sign bit 0)
+  });
+
+  it('should handle negative numbers correctly in toString', function () {
+    const bi = new BigInteger('-255', 10);
+    assert.strictEqual(bi.toString(10), '-255');
+    assert.strictEqual(bi.abs().toString(10), '255');
+  });
+
+  // ----- Primality test (probable prime) -----
+  it('should correctly identify a known prime', function () {
+    const prime = new BigInteger('104729', 10); // 10000th prime
+    assert.strictEqual(prime.isProbablePrime(10), true);
+  });
+
+  it('should correctly identify a known composite', function () {
+    const composite = new BigInteger('104730', 10);
+    assert.strictEqual(composite.isProbablePrime(10), false);
   });
 });

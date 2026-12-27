@@ -2,62 +2,61 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('util.ByteBuffer.prototype.putInt', function () {
+  let buf;
+
+  // Create a fresh ByteBuffer before each test
+  beforeEach(function () {
+    // util.ByteBuffer is an alias for ByteStringBuffer
+    buf = new node_forge.util.ByteBuffer();
+  });
+
   // No special global setup needed
   before(function () {});
 
-  beforeEach(function () {});
-
+  // No special per‑test teardown needed
   afterEach(function () {});
 
+  // No special global teardown needed
   after(function () {});
 
-  it('should put an 8‑bit integer', function () {
-    const buf = new node_forge.util.ByteBuffer();
-    const ret = buf.putInt(0xAB, 8);
-    // method should be chainable
-    assert.strictEqual(ret, buf);
-    // one byte: 0xAB
-    assert.strictEqual(buf.toHex(), 'ab');
+  it('should write a 8‑bit integer in big‑endian order', function () {
+    const val = 0x7F; // 127
+    const ret = buf.putInt(val, 8);
+    // chaining: putInt should return the buffer itself
+    assert.strictEqual(ret, buf, 'putInt should be chainable');
+
+    const expected = String.fromCharCode(val);
+    assert.strictEqual(buf.getBytes(), expected, '8‑bit output mismatch');
   });
 
-  it('should put a 16‑bit integer in big‑endian order', function () {
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putInt(0x1234, 16);
-    assert.strictEqual(buf.toHex(), '1234');
+  it('should write a 16‑bit integer in big‑endian order', function () {
+    const val = 0xABCD;
+    buf.putInt(val, 16);
+    const expected = String.fromCharCode(0xAB) + String.fromCharCode(0xCD);
+    assert.strictEqual(buf.getBytes(), expected, '16‑bit output mismatch');
   });
 
-  it('should put a 24‑bit integer in big‑endian order', function () {
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putInt(0x112233, 24);
-    assert.strictEqual(buf.toHex(), '112233');
+  it('should write a 24‑bit integer in big‑endian order', function () {
+    const val = 0x112233;
+    buf.putInt(val, 24);
+    const expected =
+      String.fromCharCode(0x11) +
+      String.fromCharCode(0x22) +
+      String.fromCharCode(0x33);
+    assert.strictEqual(buf.getBytes(), expected, '24‑bit output mismatch');
   });
 
-  it('should put a 32‑bit integer in big‑endian order', function () {
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putInt(0xDEADBEEF, 32);
-    assert.strictEqual(buf.toHex(), 'deadbeef');
-  });
-
-  it('should concatenate multiple putInt calls correctly', function () {
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putInt(0x01, 8)
-       .putInt(0x0203, 16)
-       .putInt(0x040506, 24)
-       .putInt(0x0708090A, 32);
-    // Expected: 01 02 03 04 05 06 07 08 09 0a
-    assert.strictEqual(buf.toHex(), '0102030405060708090a');
+  it('should write a 32‑bit integer in big‑endian order', function () {
+    const val = 0x12345678;
+    buf.putInt(val, 32);
+    // util.int32ToBytes produces the same binary string representation
+    const expected = node_forge.util.int32ToBytes(val);
+    assert.strictEqual(buf.getBytes(), expected, '32‑bit output mismatch');
   });
 
   it('should throw an error for unsupported bit sizes', function () {
-    const buf = new node_forge.util.ByteBuffer();
     assert.throws(() => {
-      buf.putInt(0xFF, 7);
-    }, /Only 8, 16, 24, or 32 bits supported/);
-    assert.throws(() => {
-      buf.putInt(0xFF, 0);
-    }, /Only 8, 16, 24, or 32 bits supported/);
-    assert.throws(() => {
-      buf.putInt(0xFF, 64);
+      buf.putInt(0x1234, 12); // 12 is not allowed
     }, /Only 8, 16, 24, or 32 bits supported/);
   });
 });

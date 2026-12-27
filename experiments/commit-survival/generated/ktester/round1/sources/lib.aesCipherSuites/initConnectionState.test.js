@@ -2,199 +2,94 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 describe('tls.CipherSuites.TLS_RSA_WITH_AES_128_CBC_SHA.initConnectionState', function () {
-  let tls, suite, sp, clientConn, serverConn;
+  let state;
+  let connection;
+  let sp;
 
-  // Variables that will hold the arguments passed to the forged factories
-  let capturedCipherArgs = {};
-  let capturedDecipherArgs = {};
-
-  // Helper to stub forge's cipher factories so we can capture the algorithm/key
-  function stubForgeCipherFactories() {
-    const forgeCipher = node_forge.cipher;
-
-    // Preserve originals only once
-    if (!forgeCipher._originalCreateCipher) {
-      forgeCipher._originalCreateCipher = forgeCipher.createCipher;
-      forgeCipher._originalCreateDecipher = forgeCipher.createDecipher;
-    }
-
-    // Stub createCipher
-    forgeCipher.createCipher = function (alg, key) {
-      capturedCipherArgs = { alg, key };
-      // Return a minimal object that mimics a forge cipher (only what the test needs)
-      return { algorithm: alg, key };
-    };
-
-    // Stub createDecipher
-    forgeCipher.createDecipher = function (alg, key) {
-      capturedDecipherArgs = { alg, key };
-      return { algorithm: alg, key };
-    };
-  }
-
-  // Helper to create a minimal security parameters object
-  function createSecurityParameters() {
-    const random = node_forge.random;
+  // Helper to create a fresh security‑parameters object with random keys/IVs
+  function buildSecurityParameters() {
+    const ks = node_forge.random.getBytesSync(16); // 128‑bit key
+    const iv = node_forge.random.getBytesSync(16);
     return {
-      // keys are 16‑byte for AES‑128
+      // keys required by initConnectionState
       keys: {
-        client_write_key: random.getBytesSync(16),
-        server_write_key: random.getBytesSync(16),
-        client_write_IV: random.getBytesSync(16),
-        server_write_IV: random.getBytesSync(16)
+        client_write_key: ks,
+        server_write_key: ks,
+        client_write_IV: iv,
+        server_write_IV: iv
       },
-      // mac length is set by initSecurityParameters (20 for SHA‑1)
-      mac_length: 20
+      // MAC parameters (the function only copies the length)
+      mac_length: 20,
+      mac_key_length: 20,
+      // other fields are not used by initConnectionState but are part of a
+      // typical TLS security‑parameters object
+      bulk_cipher_algorithm: node_forge.tls.BulkCipherAlgorithm.aes,
+      cipher_type: node_forge.tls.CipherType.block,
+      enc_key_length: 16,
+      block_length: 16,
+      fixed_iv_length: 16,
+      record_iv_length: 16,
+      mac_algorithm: node_forge.tls.MACAlgorithm.hmac_sha1
     };
   }
-
-  before(function () {
-    // Grab the exported TLS namespace from node‑forge
-    tls = node_forge.tls;
-    // Reference the specific cipher suite object
-    suite = tls.CipherSuites['TLS_RSA_WITH_AES_128_CBC_SHA'];
-    // Prepare two connection objects – one client, one server
-    clientConn = { entity: tls.ConnectionEnd.client };
-    serverConn = { entity: tls.ConnectionEnd.server };
-  });
 
   beforeEach(function () {
-    // Fresh security parameters for each test
-    sp = createSecurityParameters();
+    // a minimal ConnectionState skeleton expected by initConnectionState
+    state = {
+      read: {},
+      write: {}
+    };
 
-    // Reset captured arguments before each test that uses stubbing
-    capturedCipherArgs = {};
-    capturedDecipherArgs = {};
+    // connection object – only the `entity` field matters for the init logic
+    connection = {
+      entity: node_forge.tls.ConnectionEnd.client // will be overridden in the server test
+    };
+
+    // security parameters with deterministic (but random) keys/IVs
+    sp = buildSecurityParameters();
   });
 
-  it('should initialise state correctly for a client connection', function () {
-    const state = { read: {}, write: {} };
+  afterEach(function () {
+    // clean references – not strictly required but mirrors typical test hygiene
+    state = null;
+    connection = null;
+    sp = null;
+  });
 
-    // invoke the function under test
-    suite.initConnectionState(state, clientConn, sp);
+  it('should initialise client‑side connection state correctly', function () {
+    // invoke the focal function
+    const initFn = node_forge.tls.CipherSuites.TLS_RSA_WITH_AES_128_CBC_SHA.initConnectionState;
+    initFn(state, connection, sp);
 
-    // ----- Cipher state checks -----
-    // read side uses server write key/IV (because client reads server's data)
+    // ----- cipher state checks -------------------------------------------------
+    // read side (server → client) uses server_write_key / server_write_IV
     assert.strictEqual(state.read.cipherState.init, false);
-    assert.ok(state.read.cipherState.cipher, 'read cipher should be created');
-    // iv should be the server write IV for a client
+    assert.ok(state.read.cipherState.cipher, 'read.cipherState.cipher should be defined');
+    // the IV stored for the read side must be the server write IV
     assert.strictEqual(state.read.cipherState.iv, sp.keys.server_write_IV);
 
-    // write side uses client write key/IV (client writes its own data)
+    // write side (client → server) uses client_write_key / client_write_IV
     assert.strictEqual(state.write.cipherState.init, false);
-    assert.ok(state.write.cipherState.cipher, 'write cipher should be created');
-    // iv should be the client write IV for a client
+    assert.ok(state.write.cipherState.cipher, 'write.cipherState.cipher should be defined');
     assert.strictEqual(state.write.cipherState.iv, sp.keys.client_write_IV);
 
-    // ----- MAC and function checks -----
+    // ----- MAC setup -----------------------------------------------------------
     assert.strictEqual(state.read.macLength, sp.mac_length);
     assert.strictEqual(state.write.macLength, sp.mac_length);
-    assert.strictEqual(state.read.macFunction, tls.hmac_sha1);
-    assert.strictEqual(state.write.macFunction, tls.hmac_sha1);
-    assert.strictEqual(state.read.cipherFunction.name, 'decrypt_aes_cbc_sha1');
-    assert.strictEqual(state.write.cipherFunction.name, 'encrypt_aes_cbc_sha1');
+    assert.strictEqual(state.read.macFunction, node_forge.tls.hmac_sha1);
+    assert.strictEqual(state.write.macFunction, node_forge.tls.hmac_sha1);
   });
 
-  it('should initialise state correctly for a server connection', function () {
-    const state = { read: {}, write: {} };
+  it('should initialise server‑side connection state correctly', function () {
+    // flip the entity to server to test the opposite branch
+    connection.entity = node_forge.tls.ConnectionEnd.server;
 
-    // invoke the function under test with a server connection
-    suite.initConnectionState(state, serverConn, sp);
+    const initFn = node_forge.tls.CipherSuites.TLS_RSA_WITH_AES_128_CBC_SHA.initConnectionState;
+    initFn(state, connection, sp);
 
-    // ----- Cipher state checks -----
-    // read side (server reads client data) uses client write key/IV
-    assert.strictEqual(state.read.cipherState.init, false);
-    assert.ok(state.read.cipherState.cipher, 'read cipher should be created');
+    // For a server entity, the read side uses client_write_key / client_write_IV
     assert.strictEqual(state.read.cipherState.iv, sp.keys.client_write_IV);
-
-    // write side (server writes its data) uses server write key/IV
-    assert.strictEqual(state.write.cipherState.init, false);
-    assert.ok(state.write.cipherState.cipher, 'write cipher should be created');
+    // write side uses server_write_key / server_write_IV
     assert.strictEqual(state.write.cipherState.iv, sp.keys.server_write_IV);
-
-    // ----- MAC and function checks -----
-    assert.strictEqual(state.read.macLength, sp.mac_length);
-    assert.strictEqual(state.write.macLength, sp.mac_length);
-    assert.strictEqual(state.read.macFunction, tls.hmac_sha1);
-    assert.strictEqual(state.write.macFunction, tls.hmac_sha1);
-    assert.strictEqual(state.read.cipherFunction.name, 'decrypt_aes_cbc_sha1');
-    assert.strictEqual(state.write.cipherFunction.name, 'encrypt_aes_cbc_sha1');
-  });
-
-  it('should forward correct keys for a client connection', function () {
-    // deterministic keys for easy verification
-    const deterministicSp = {
-      keys: {
-        client_write_key: 'C_KEY',
-        client_write_IV: 'C_IV',
-        server_write_key: 'S_KEY',
-        server_write_IV: 'S_IV'
-      },
-      mac_length: 20
-    };
-
-    const state = { read: {}, write: {} };
-    const client = { entity: tls.ConnectionEnd.client };
-
-    stubForgeCipherFactories();
-
-    // No exception should be thrown
-    assert.doesNotThrow(() => {
-      suite.initConnectionState(state, client, deterministicSp);
-    });
-
-    // Verify that the decryptor received the server‑write key
-    assert.strictEqual(capturedDecipherArgs.alg, 'AES-CBC');
-    assert.strictEqual(
-      capturedDecipherArgs.key,
-      deterministicSp.keys.server_write_key,
-      'Decipher should be created with server_write_key for a client'
-    );
-
-    // Verify that the encryptor received the client‑write key
-    assert.strictEqual(capturedCipherArgs.alg, 'AES-CBC');
-    assert.strictEqual(
-      capturedCipherArgs.key,
-      deterministicSp.keys.client_write_key,
-      'Cipher should be created with client_write_key for a client'
-    );
-  });
-
-  it('should forward correct keys for a server connection', function () {
-    const deterministicSp = {
-      keys: {
-        client_write_key: 'C_KEY',
-        client_write_IV: 'C_IV',
-        server_write_key: 'S_KEY',
-        server_write_IV: 'S_IV'
-      },
-      mac_length: 20
-    };
-
-    const state = { read: {}, write: {} };
-    const server = { entity: tls.ConnectionEnd.server };
-
-    stubForgeCipherFactories();
-
-    // No exception should be thrown
-    assert.doesNotThrow(() => {
-      suite.initConnectionState(state, server, deterministicSp);
-    });
-
-    // For a server, the decryptor uses the client‑write key
-    assert.strictEqual(capturedDecipherArgs.alg, 'AES-CBC');
-    assert.strictEqual(
-      capturedDecipherArgs.key,
-      deterministicSp.keys.client_write_key,
-      'Decipher should be created with client_write_key for a server'
-    );
-
-    // The encryptor uses the server‑write key
-    assert.strictEqual(capturedCipherArgs.alg, 'AES-CBC');
-    assert.strictEqual(
-      capturedCipherArgs.key,
-      deterministicSp.keys.server_write_key,
-      'Cipher should be created with server_write_key for a server'
-    );
   });
 });

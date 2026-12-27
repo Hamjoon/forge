@@ -2,244 +2,272 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 /**
- * Helper: convert an array of byte values (0‑255) to a binary string.
- * Forge's ByteBuffer works with binary strings, so this utility is needed
- * for the test cases that provide data as arrays.
+ * Helper to create a mock buffer object that mimics the API used by
+ * `node_forge.cipher.modes.ecb.prototype.unpad`.
  *
- * @param {number[]} bytes
- * @returns {string}
+ * @param {Object} cfg
+ * @param {number} cfg.length - Length of the buffer.
+ * @param {number|function} cfg.at - Value (or function returning the value) that
+ *   represents the padding count read from the last byte.
+ * @param {function|null} [cfg.truncate] - Optional custom truncate implementation.
+ *   If omitted or null a default stub that only records the call is used.
+ * @returns {Object} Mock buffer with `length()`, `at(pos)`, `truncate(count)` and
+ *   a `__called` object to inspect what was invoked.
  */
-function bytesToString(bytes) {
-  return String.fromCharCode.apply(null, bytes);
+function makeMockBuffer({ length, at, truncate }) {
+  const mock = {
+    // return the configured length
+    length: () => length,
+
+    // return the padding count (or invoke a supplied function)
+    at: typeof at === 'function' ? at : () => at,
+
+    // record truncate calls; optionally delegate to a custom implementation
+    truncate(count) {
+      mock.__called.truncate = true;
+      mock.__called.count = count;
+      if (typeof truncate === 'function') {
+        return truncate.call(this, count);
+      }
+    },
+
+    __called: {
+      truncate: false,
+      count: null
+    }
+  };
+  return mock;
 }
 
+// Create a minimal dummy cipher (encrypt/decrypt are never used by unpad)
+const dummyCipher = {
+  encrypt: function () { },
+  decrypt: function () { }
+};
+
 describe('cipher.modes.ecb.prototype.unpad', function () {
-  // a minimal cipher stub – ECB unpad does not use it, but the mode
-  // constructor requires a cipher object
-  const dummyCipher = {
-    encrypt: function () { /* no‑op */ },
-    decrypt: function () { /* no‑op */ }
-  };
-
-  let ecbMode; // the ECB mode instance used in the tests
-
-  before(function () {
-    // nothing to do globally
-  });
+  let ecb;
 
   beforeEach(function () {
-    // create a fresh ECB mode instance before each test
-    ecbMode = new node_forge.cipher.modes.ecb({
-      cipher: dummyCipher,
-      blockSize: 16               // default, but explicit for clarity
-    });
+    // ECB instance with default blockSize (16 bytes)
+    ecb = new node_forge.cipher.modes.ecb({ cipher: dummyCipher });
   });
 
   afterEach(function () {
-    // clean up references
-    ecbMode = null;
+    // clear reference
+    ecb = null;
   });
 
-  after(function () {
-    // nothing to clean up globally
+  it('should correctly remove valid PKCS#7 padding', function () {
+    const blockSize = ecb.blockSize; // 16
+    const padCount = 4;               // valid padding length (1‑16)
+
+    // Build a buffer: (blockSize - padCount) data bytes + padCount padding bytes
+    const dataBytes = 'A'.repeat(blockSize - padCount);
+    const padBytes = String.fromCharCode(padCount).repeat(padCount);
+    const out = node_forge.util.createBuffer();
+    out.putBytes(dataBytes + padBytes);
+
+    // Ensure buffer length before unpad
+    assert.strictEqual(out.length(), blockSize, 'initial length should be one full block');
+
+    const result = ecb.unpad(out, { overflow: 0 });
+    assert.strictEqual(result, true, 'unpad should succeed');
+
+    // After truncation the length must be reduced by padCount
+    assert.strictEqual(out.length(), blockSize - padCount, 'length after unpad should be reduced');
+    // The remaining bytes must be the original data
+    assert.strictEqual(out.getBytes(), dataBytes, 'remaining data should match original');
   });
 
-  it('should correctly remove PKCS#7 padding and return true', function () {
-    // original plaintext (10 bytes)
-    const plain = 'ABCDEFGHIJ';
-    // padding byte count = blockSize - plain.length = 6 (0x06)
-    const paddingByte = String.fromCharCode(6);
-    const padded = plain + paddingByte.repeat(6); // total 16 bytes
-
-    const buf = node_forge.util.createBuffer(padded);
-    const options = { overflow: 0 };
-
-    const result = ecbMode.unpad(buf, options);
-
-    // unpad should succeed
-    assert.strictEqual(result, true, 'unpad should return true');
-
-    // buffer should now contain only the original plaintext
-    assert.strictEqual(buf.length(), plain.length, 'buffer length after unpad');
-    assert.strictEqual(buf.getBytes(), plain, 'buffer contents after unpad');
+  it('should fail when overflow option is greater than 0', function () {
+    const out = node_forge.util.createBuffer();
+    out.putBytes('ABCD'); // any content
+    const result = ecb.unpad(out, { overflow: 1 });
+    assert.strictEqual(result, false, 'unpad should reject overflow > 0');
   });
 
-  it('should return false when overflow option is greater than 0', function () {
-    const buf = node_forge.util.createBuffer('12345678'); // arbitrary data
-    const options = { overflow: 2 }; // simulate overflow condition
+  it('should fail when padding count exceeds allowed maximum', function () {
+    const blockSize = ecb.blockSize; // 16
+    // Create a buffer with a single byte whose value is > (blockSize << 2) = 64
+    const invalidPad = String.fromCharCode(70); // 70 > 64
+    const out = node_forge.util.createBuffer();
+    out.putBytes('X'.repeat(blockSize - 1) + invalidPad);
 
-    const result = ecbMode.unpad(buf, options);
-    assert.strictEqual(result, false, 'unpad should fail on overflow');
-    // buffer must remain unchanged
-    assert.strictEqual(buf.getBytes(), '12345678');
+    const result = ecb.unpad(out, { overflow: 0 });
+    assert.strictEqual(result, false, 'unpad should reject excessive padding count');
   });
 
-  it('should return false when padding byte count is invalid (too large)', function () {
-    // create a buffer whose last byte is 0x41 (65) > blockSize<<2 (64)
-    const data = 'A'.repeat(15) + String.fromCharCode(65);
-    const buf = node_forge.util.createBuffer(data);
-    const options = { overflow: 0 };
+  it('should succeed when padding count is zero (no truncation)', function () {
+    const out = node_forge.util.createBuffer();
+    out.putBytes('HELLO'); // arbitrary data
+    // Append a zero padding byte
+    out.putByte(0);
 
-    const result = ecbMode.unpad(buf, options);
-    assert.strictEqual(result, false, 'unpad should fail on invalid padding count');
-    // buffer must remain unchanged
-    assert.strictEqual(buf.getBytes(), data);
+    const beforeLen = out.length();
+    const result = ecb.unpad(out, { overflow: 0 });
+    assert.strictEqual(result, true, 'unpad should succeed with zero padding');
+    // Length unchanged because truncate(0) does nothing
+    assert.strictEqual(out.length(), beforeLen, 'buffer length should stay the same');
   });
 
-  it('should correctly handle all defined unpad scenarios', function () {
-    const cases = [
-      // 1 – valid 3‑byte padding, default blockSize (16)
-      {
-        output: [0x41, 0x42, 0x43, 0x44, 0x03, 0x03, 0x03],
-        options: { overflow: 0 },
-        expectedResult: true,
-        expectedOutput: [0x41, 0x42, 0x43, 0x44],
-        description: 'Valid PKCS#7 padding (3 bytes) with no overflow'
-      },
-      // 2 – valid padding equal to blockSize (4 bytes) with blockSize 4
-      {
-        output: [0xFF, 0xFF, 0xFF, 0xFF, 0x04, 0x04, 0x04, 0x04],
-        options: { overflow: 0 },
-        blockSize: 8, // custom blockSize to make 0x04 ≤ blockSize<<2 (32)
-        expectedResult: true,
-        expectedOutput: [0xFF, 0xFF, 0xFF, 0xFF],
-        description: 'Valid padding equal to blockSize (4 bytes)'
-      },
-      // 3 – padding byte 0x10 (16) with default blockSize 16
-      {
-        output: [
-          0x01, 0x02, 0x03,
-          0x10, 0x10, 0x10, 0x10, 0x10,
-          0x10, 0x10, 0x10, 0x10, 0x10,
-          0x10, 0x10, 0x10
-        ],
-        options: { overflow: 0 },
-        expectedResult: true,
-        // Full‑block padding removes the entire block, leaving an empty buffer.
-        expectedOutput: [],
-        description: 'Full‑block padding (0x10) – strip 16 bytes'
-      },
-      // 4 – padding byte 0x00 (count = 0) – should be a no‑op but succeed
-      {
-        output: [0xAA, 0xBB, 0xCC, 0x00],
-        options: { overflow: 0 },
-        expectedResult: true,
-        expectedOutput: [0xAA, 0xBB, 0xCC, 0x00],
-        description: 'Padding byte 0x00 (count 0) – function returns true, buffer unchanged'
-      },
-      // 5 – overflow > 0 – immediate failure
-      {
-        output: [0x11, 0x22, 0x33, 0x44, 0x55],
-        options: { overflow: 2 },
-        expectedResult: false,
-        expectedOutput: [0x11, 0x22, 0x33, 0x44, 0x55],
-        description: 'Overflow option > 0 – should fail and leave buffer untouched'
-      },
-      // 6 – padding count 0xFF (255) exceeds blockSize<<2 (64) – reject
-      {
-        output: [0xDE, 0xAD, 0xBE, 0xEF, 0xFF],
-        options: { overflow: 0 },
-        expectedResult: false,
-        expectedOutput: [0xDE, 0xAD, 0xBE, 0xEF, 0xFF],
-        description: 'Padding count 0xFF > blockSize<<2 – should return false'
-      },
-      // 7 – padding count larger than buffer length – truncate all bytes
-      {
-        output: [0x01, 0x02, 0x03, 0x04, 0x05],
-        options: { overflow: 0 },
-        expectedResult: true,
-        expectedOutput: [], // empty buffer after truncation
-        description: 'Padding count 0x05 > current length – buffer becomes empty'
-      },
-      // 8 – custom blockSize 8, padding 0x02 (valid)
-      {
-        output: [0xAA, 0xBB, 0xCC, 0xDD, 0x02, 0x02],
-        options: { overflow: 0 },
-        blockSize: 8,
-        expectedResult: true,
-        expectedOutput: [0xAA, 0xBB, 0xCC, 0xDD],
-        description: 'Custom blockSize 8, padding 0x02 – should succeed'
-      }
-    ];
+  it('should accept padding count equal to blockSize<<2 (edge case)', function () {
+    // blockSize = 16 → max padding = 64 (0x40)
+    const mock = makeMockBuffer({
+      length: 64,
+      at: 0x40, // padding count = 64
+      truncate: null
+    });
 
-    cases.forEach((c) => {
-      // if the case defines a custom blockSize, recreate the mode instance
-      if (c.blockSize && c.blockSize !== ecbMode.blockSize) {
-        ecbMode = new node_forge.cipher.modes.ecb({
-          cipher: dummyCipher,
-          blockSize: c.blockSize
-        });
-      }
+    const result = ecb.unpad(mock, { overflow: 0 });
+    assert.strictEqual(result, true, 'unpad should succeed with max padding');
+    assert.strictEqual(mock.__called.truncate, true, 'truncate should be called');
+    assert.strictEqual(mock.__called.count, 0x40, 'truncate should be called with count 64');
+  });
 
-      // Forge buffers expect binary strings, so convert the byte array.
-      const buf = node_forge.util.createBuffer(bytesToString(c.output));
-      const originalString = buf.bytes(); // capture for "unchanged" checks
+  it('should succeed with custom blockSize and valid padding (edge)', function () {
+    const customEcb = new node_forge.cipher.modes.ecb({ cipher: dummyCipher, blockSize: 8 });
+    // blockSize 8 → max padding = 32 (0x20)
+    const mock = makeMockBuffer({
+      length: 32,
+      at: 0x20, // padding count = 32
+      truncate: null
+    });
 
-      const result = ecbMode.unpad(buf, c.options);
+    const result = customEcb.unpad(mock, { overflow: 0, blockSize: 8 });
+    assert.strictEqual(result, true, 'unpad should succeed with custom blockSize padding');
+    assert.strictEqual(mock.__called.truncate, true, 'truncate should be called');
+    assert.strictEqual(mock.__called.count, 0x20, 'truncate should be called with count 32');
+  });
 
-      // verify the boolean return value
-      assert.strictEqual(
-        result,
-        c.expectedResult,
-        `Unexpected return value for case: ${c.description}`
-      );
-
-      // verify buffer contents
-      const expectedStr = bytesToString(c.expectedOutput);
-      const actualStr = buf.getBytes(buf.length()); // consume remaining bytes
-      assert.strictEqual(
-        actualStr,
-        expectedStr,
-        `Buffer content mismatch for case: ${c.description}`
-      );
-
-      // if the operation was expected to fail, the buffer must be unchanged
-      if (!c.expectedResult) {
-        const unchanged = node_forge.util.createBuffer(bytesToString(c.output)).bytes();
-        assert.strictEqual(
-          originalString,
-          unchanged,
-          `Buffer should remain unchanged on failure: ${c.description}`
-        );
+  it('should fail with custom blockSize when padding exceeds limit', function () {
+    const customEcb = new node_forge.cipher.modes.ecb({ cipher: dummyCipher, blockSize: 8 });
+    // padding count = 33 (> 32)
+    const mock = makeMockBuffer({
+      length: 40,
+      at: 0x21, // 33 decimal
+      truncate: function () {
+        // should never be called
+        throw new Error('unexpected truncate');
       }
     });
+
+    const result = customEcb.unpad(mock, { overflow: 0, blockSize: 8 });
+    assert.strictEqual(result, false, 'unpad should reject too‑large padding for custom blockSize');
   });
 
-  it('should throw appropriate errors for malformed inputs (non‑buffer arguments)', function () {
-    const exceptionCases = [
-      // 1 – missing options argument
-      {
-        fn: () => ecbMode.unpad(node_forge.util.createBuffer([0x41, 0x42, 0x43, 0x04, 0x04, 0x04, 0x04])),
-        expectedError: TypeError,
-        description: 'Calling unpad without the `options` argument should raise TypeError'
-      },
-      // 2 – null output buffer
-      {
-        fn: () => ecbMode.unpad(null, { overflow: 0 }),
-        expectedError: TypeError,
-        description: '`output` is null – should raise TypeError'
-      },
-      // 3 – plain array instead of Forge buffer
-      {
-        fn: () => ecbMode.unpad([0x41, 0x42, 0x43, 0x04, 0x04, 0x04, 0x04], { overflow: 0 }),
-        expectedError: TypeError,
-        description: '`output` is a plain array – should raise TypeError'
+  it('should fail with custom blockSize when overflow > 0', function () {
+    const customEcb = new node_forge.cipher.modes.ecb({ cipher: dummyCipher, blockSize: 8 });
+    const mock = makeMockBuffer({
+      length: 16,
+      at: 0x04,
+      truncate: function () {
+        throw new Error('unexpected truncate');
       }
-    ];
-
-    exceptionCases.forEach((c) => {
-      assert.throws(
-        c.fn,
-        c.expectedError,
-        `Expected exception not thrown for case: ${c.description}`
-      );
     });
+
+    const result = customEcb.unpad(mock, { overflow: 3, blockSize: 8 });
+    assert.strictEqual(result, false, 'unpad should reject when overflow > 0 even with custom blockSize');
   });
 
-  it('should return false for an empty buffer (no exception)', function () {
-    const emptyBuf = node_forge.util.createBuffer('');
-    const result = ecbMode.unpad(emptyBuf, { overflow: 0 });
-    // The implementation returns true for an empty buffer; adjust expectation.
-    assert.strictEqual(result, true, 'unpad should return true for empty buffer');
+  it('should treat missing overflow property as 0', function () {
+    const mock = makeMockBuffer({
+      length: 16,
+      at: 0x04,
+      truncate: null
+    });
+
+    const result = ecb.unpad(mock, {}); // no overflow defined
+    assert.strictEqual(result, true, 'unpad should succeed when overflow is undefined');
+    assert.strictEqual(mock.__called.truncate, true, 'truncate should be called');
+    assert.strictEqual(mock.__called.count, 0x04, 'truncate should be called with count 4');
+  });
+
+  it('should truncate with count larger than buffer length (no size check)', function () {
+    const mock = makeMockBuffer({
+      length: 8,
+      at: 0x0C, // 12 > buffer length
+      truncate: null
+    });
+
+    const result = ecb.unpad(mock, { overflow: 0 });
+    assert.strictEqual(result, true, 'unpad should return true even if count > length');
+    assert.strictEqual(mock.__called.truncate, true, 'truncate should be called');
+    assert.strictEqual(mock.__called.count, 0x0C, 'truncate should be called with count 12');
+  });
+
+  // Updated: node-forge throws a TypeError when options is null
+  it('should throw TypeError when options is null', function () {
+    const out = node_forge.util.createBuffer();
+    out.putBytes('test');
+    assert.throws(() => {
+      ecb.unpad(out, null);
+    }, TypeError);
+  });
+
+  // Updated: node-forge does NOT throw when options is a primitive; it returns false
+  it('should return false when options is a primitive (number)', function () {
+    const out = node_forge.util.createBuffer();
+    out.putBytes('ABCD');
+    const result = ecb.unpad(out, 42);
+    assert.strictEqual(result, false, 'unpad should return false for primitive options');
+  });
+
+  it('should throw TypeError when output is null', function () {
+    assert.throws(() => {
+      ecb.unpad(null, { overflow: 0 });
+    }, TypeError);
+  });
+
+  it('should throw TypeError when output lacks a length method', function () {
+    const badOut = {
+      at: function () { return 4; },
+      truncate: function () { }
+    };
+    assert.throws(() => {
+      ecb.unpad(badOut, { overflow: 0 });
+    }, TypeError);
+  });
+
+  it('should propagate error from output.truncate', function () {
+    const mock = makeMockBuffer({
+      length: 16,
+      at: 0x04,
+      truncate: function () {
+        throw new Error('truncate failure');
+      }
+    });
+
+    assert.throws(() => {
+      ecb.unpad(mock, { overflow: 0 });
+    }, /truncate failure/);
+  });
+
+  it('should throw an error when buffer is empty (length 0)', function () {
+    const mock = makeMockBuffer({
+      length: 0,
+      // at should never be called, but if it is we throw to mimic typical behaviour
+      at: function () { throw new RangeError('invalid index'); },
+      truncate: function () { }
+    });
+
+    assert.throws(() => {
+      ecb.unpad(mock, { overflow: 0 });
+    }, /RangeError|invalid index/);
+  });
+
+  // Updated: node-forge returns true when padding count is undefined (treated as 0)
+  it('should return true when output.at returns undefined', function () {
+    const mock = makeMockBuffer({
+      length: 16,
+      at: undefined, // returns undefined
+      truncate: function () { }
+    });
+
+    const result = ecb.unpad(mock, { overflow: 0 });
+    assert.strictEqual(result, true, 'unpad should succeed when padding count is undefined');
+    // truncate should have been called with undefined (treated as 0)
+    assert.strictEqual(mock.__called.truncate, true, 'truncate should be called');
+    assert.strictEqual(mock.__called.count, undefined, 'truncate should be called with undefined');
   });
 });

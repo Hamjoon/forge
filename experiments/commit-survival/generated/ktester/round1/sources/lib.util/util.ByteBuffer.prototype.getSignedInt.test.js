@@ -1,252 +1,156 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+const util = node_forge.util;
+
+/**
+ * Helper that creates a ByteStringBuffer from a hex string.
+ * The returned buffer is a ByteStringBuffer (alias for ByteBuffer).
+ */
+function bufferFromHex(hex) {
+  const buf = util.createBuffer(); // creates a ByteStringBuffer
+  if (hex) {
+    // `hexToBytes` returns a binary‑encoded string suitable for putBytes
+    buf.putBytes(util.hexToBytes(hex));
+  }
+  return buf;
+}
+
+/**
+ * Writes a signed integer to the supplied buffer and reads it back.
+ * This is used by several tests to verify round‑trip behaviour.
+ */
+function writeAndReadSigned(buf, value, bits) {
+  buf.putSignedInt(value, bits);
+  // The read pointer is still at the start, so we can read the value back
+  return buf.getSignedInt(bits);
+}
+
 describe('util.ByteBuffer.prototype.getSignedInt', function () {
-  // buffer instance used in each test
+  // The buffer instance used in each test
   let buf;
 
   beforeEach(function () {
-    // create a fresh ByteBuffer before each test
-    // `createBuffer` returns an instance of ByteBuffer (alias of ByteStringBuffer)
-    buf = node_forge.util.createBuffer();
+    // create a fresh ByteBuffer (alias for ByteStringBuffer)
+    buf = util.createBuffer();
   });
 
   afterEach(function () {
-    // ensure the buffer is cleared so that a stray state does not affect other tests
+    // clear the buffer (good practice, though we recreate it each time)
     if (buf && typeof buf.clear === 'function') {
       buf.clear();
     }
     buf = null;
   });
 
-  /**
-   * Helper to compute signed range limits for a given bit width.
-   * Returns an object {min, max}.
-   * Uses Math.pow to avoid 32‑bit overflow when bits === 32.
-   */
-  function signedRange(bits) {
-    const max = Math.pow(2, bits - 1) - 1; // 2^(bits‑1) – 1
-    const min = -Math.pow(2, bits - 1);    // –2^(bits‑1)
-    return { min, max };
-  }
+  // Positive values for each supported bit size
+  const positiveTests = [
+    { bits: 8,  value: 0 },
+    { bits: 8,  value: 127 },
+    { bits: 16, value: 0 },
+    { bits: 16, value: 32767 },
+    { bits: 24, value: 0 },
+    { bits: 24, value: 8388607 },
+    { bits: 32, value: 0 },
+    { bits: 32, value: 2147483647 }
+  ];
 
-  /**
-   * Helper that writes a hex string into a ByteBuffer.
-   * `hex` may contain an even number of hex digits (case‑insensitive).
-   */
-  function putHex(buffer, hex) {
-    const bytes = node_forge.util.hexToBytes(hex);
-    buffer.putBytes(bytes);
-  }
+  // Negative values for each supported bit size
+  const negativeTests = [
+    { bits: 8,  value: -1 },
+    { bits: 8,  value: -128 },
+    { bits: 16, value: -1 },
+    { bits: 16, value: -32768 },
+    { bits: 24, value: -1 },
+    { bits: 24, value: -8388608 },
+    { bits: 32, value: -1 },
+    { bits: 32, value: -2147483648 }
+  ];
 
-  // Test all supported bit widths (8, 16, 24, 32) with edge values
-  [8, 16, 24, 32].forEach(function (bits) {
-    const { min, max } = signedRange(bits);
-
-    it(`should correctly round‑trip the maximum positive value (${max}) for ${bits}‑bit signed int`, function () {
-      buf.putSignedInt(max, bits);
-      // reset read pointer to beginning
-      buf.read = 0;
-      const got = buf.getSignedInt(bits);
-      assert.strictEqual(got, max);
-    });
-
-    it(`should correctly round‑trip the minimum negative value (${min}) for ${bits}‑bit signed int`, function () {
-      buf.putSignedInt(min, bits);
-      buf.read = 0;
-      const got = buf.getSignedInt(bits);
-      assert.strictEqual(got, min);
-    });
-
-    it(`should correctly round‑trip zero for ${bits}‑bit signed int`, function () {
-      buf.putSignedInt(0, bits);
-      buf.read = 0;
-      const got = buf.getSignedInt(bits);
-      assert.strictEqual(got, 0);
-    });
-
-    it(`should correctly round‑trip a typical negative value for ${bits}‑bit signed int`, function () {
-      // pick a negative value that is not the minimum (e.g., -1, -123, etc.)
-      const neg = Math.floor(min / 2); // e.g., -64 for 8‑bit, -16384 for 16‑bit, etc.
-      buf.putSignedInt(neg, bits);
-      buf.read = 0;
-      const got = buf.getSignedInt(bits);
-      assert.strictEqual(got, neg);
+  positiveTests.forEach(({ bits, value }) => {
+    it(`should correctly read back positive ${bits}-bit integer ${value}`, function () {
+      const read = writeAndReadSigned(buf, value, bits);
+      assert.strictEqual(read, value);
     });
   });
 
-  // Verify that an invalid bit size throws the same error as putSignedInt/getSignedInt
-  it('should throw an error when called with an unsupported bit size (e.g., 7)', function () {
-    assert.throws(() => {
-      buf.putSignedInt(0, 7);
-    }, /Only 8, 16, 24, or 32 bits supported/);
+  negativeTests.forEach(({ bits, value }) => {
+    it(`should correctly read back negative ${bits}-bit integer ${value}`, function () {
+      const read = writeAndReadSigned(buf, value, bits);
+      assert.strictEqual(read, value);
+    });
+  });
 
-    // reset buffer to avoid side‑effects
-    if (buf && typeof buf.clear === 'function') {
-      buf.clear();
-    }
+  // Verify two’s‑complement wrap‑around for values just outside the signed range
+  it('should wrap around correctly for out‑of‑range positive value (8‑bit)', function () {
+    // 128 is one more than the max signed 8‑bit (127); it should be interpreted as -128
+    const read = writeAndReadSigned(buf, 128, 8);
+    assert.strictEqual(read, -128);
+  });
 
+  it('should wrap around correctly for out‑of‑range negative value (8‑bit)', function () {
+    // -129 is one less than the min signed 8‑bit (-128); it should be interpreted as 127
+    const read = writeAndReadSigned(buf, -129, 8);
+    assert.strictEqual(read, 127);
+  });
+
+  // Invalid bit size should cause an exception
+  it('should throw an error for unsupported bit size (7)', function () {
     assert.throws(() => {
-      // need to have something to read; write a byte first
-      buf.putByte(0);
-      buf.read = 0;
       buf.getSignedInt(7);
     }, /Only 8, 16, 24, or 32 bits supported/);
   });
 
-  it('8‑bit positive (0x7F → 127)', function () {
-    putHex(buf, '7F');
-    buf.read = 0;
-    const got = buf.getSignedInt(8);
-    assert.strictEqual(got, 127);
-  });
-
-  it('8‑bit negative (0xFF → -1)', function () {
-    putHex(buf, 'FF');
-    buf.read = 0;
-    const got = buf.getSignedInt(8);
-    assert.strictEqual(got, -1);
-  });
-
-  it('8‑bit edge negative (0x80 → -128)', function () {
-    putHex(buf, '80');
-    buf.read = 0;
-    const got = buf.getSignedInt(8);
-    assert.strictEqual(got, -128);
-  });
-
-  it('8‑bit zero (0x00 → 0)', function () {
-    putHex(buf, '00');
-    buf.read = 0;
-    const got = buf.getSignedInt(8);
-    assert.strictEqual(got, 0);
-  });
-
-  it('16‑bit positive (0x7FFF → 32767)', function () {
-    putHex(buf, '7FFF');
-    buf.read = 0;
-    const got = buf.getSignedInt(16);
-    assert.strictEqual(got, 32767);
-  });
-
-  it('16‑bit negative (0xFFFF → -1)', function () {
-    putHex(buf, 'FFFF');
-    buf.read = 0;
-    const got = buf.getSignedInt(16);
-    assert.strictEqual(got, -1);
-  });
-
-  it('16‑bit edge negative (0x8000 → -32768)', function () {
-    putHex(buf, '8000');
-    buf.read = 0;
-    const got = buf.getSignedInt(16);
-    assert.strictEqual(got, -32768);
-  });
-
-  it('16‑bit zero (0x0000 → 0)', function () {
-    putHex(buf, '0000');
-    buf.read = 0;
-    const got = buf.getSignedInt(16);
-    assert.strictEqual(got, 0);
-  });
-
-  it('24‑bit positive (0x7FFFFF → 8388607)', function () {
-    putHex(buf, '7FFFFF');
-    buf.read = 0;
-    const got = buf.getSignedInt(24);
-    assert.strictEqual(got, 8388607);
-  });
-
-  it('24‑bit negative (0xFFFFFF → -1)', function () {
-    putHex(buf, 'FFFFFF');
-    buf.read = 0;
-    const got = buf.getSignedInt(24);
-    assert.strictEqual(got, -1);
-  });
-
-  it('24‑bit edge negative (0x800000 → -8388608)', function () {
-    putHex(buf, '800000');
-    buf.read = 0;
-    const got = buf.getSignedInt(24);
-    assert.strictEqual(got, -8388608);
-  });
-
-  it('24‑bit zero (0x000000 → 0)', function () {
-    putHex(buf, '000000');
-    buf.read = 0;
-    const got = buf.getSignedInt(24);
-    assert.strictEqual(got, 0);
-  });
-
-  it('32‑bit positive (0x7FFFFFFF → 2147483647)', function () {
-    putHex(buf, '7FFFFFFF');
-    buf.read = 0;
-    const got = buf.getSignedInt(32);
-    assert.strictEqual(got, 2147483647);
-  });
-
-  it('32‑bit negative (0xFFFFFFFF → -1)', function () {
-    putHex(buf, 'FFFFFFFF');
-    buf.read = 0;
-    const got = buf.getSignedInt(32);
-    assert.strictEqual(got, -1);
-  });
-
-  it('32‑bit edge negative (0x80000000 → -2147483648)', function () {
-    putHex(buf, '80000000');
-    buf.read = 0;
-    const got = buf.getSignedInt(32);
-    assert.strictEqual(got, -2147483648);
-  });
-
-  it('32‑bit zero (0x00000000 → 0)', function () {
-    putHex(buf, '00000000');
-    buf.read = 0;
-    const got = buf.getSignedInt(32);
-    assert.strictEqual(got, 0);
-  });
-
-  it('sequential reads (8‑bit, 8‑bit, 8‑bit, 16‑bit)', function () {
-    // bytes: 0x7F 0xFF 0x00 0x80 0x00
-    putHex(buf, '7FFF008000');
-    buf.read = 0;
-    const results = [
-      buf.getSignedInt(8),   // 127
-      buf.getSignedInt(8),   // -1
-      buf.getSignedInt(8),   // 0
-      buf.getSignedInt(16)   // -32768
-    ];
-    assert.deepStrictEqual(results, [127, -1, 0, -32768]);
-  });
-
-  it('throws on unsupported bit size (7)', function () {
+  it('should throw an error when bit size is a string ("8")', function () {
     assert.throws(() => {
-      buf.putSignedInt(0, 7);
-    }, /Only 8, 16, 24, or 32 bits supported: 7/);
-
-    // reset buffer to avoid side‑effects
-    if (buf && typeof buf.clear === 'function') {
-      buf.clear();
-    }
-
-    // need a byte to read; write one first
-    buf.putByte(0);
-    buf.read = 0;
-    assert.throws(() => {
-      buf.getSignedInt(7);
-    }, /Only 8, 16, 24, or 32 bits supported: 7/);
+      buf.getSignedInt('8');
+    }, /Only 8, 16, 24, or 32 bits supported/);
   });
 
-  it('throws on non‑numeric bit size ("16bit")', function () {
+  it('should throw an error for bit size 0', function () {
     assert.throws(() => {
-      buf.getSignedInt('16bit');
-    }, /Only 8, 16, 24, or 32 bits supported: 16bit/);
+      buf.getSignedInt(0);
+    }, /Only 8, 16, 24, or 32 bits supported/);
   });
 
-  it('throws on undefined bit size', function () {
+  it('should throw an error for negative bit size (-8)', function () {
     assert.throws(() => {
-      // eslint-disable-next-line no-undef
-      buf.getSignedInt();
-    }, /Only 8, 16, 24, or 32 bits supported: undefined/);
+      buf.getSignedInt(-8);
+    }, /Only 8, 16, 24, or 32 bits supported/);
+  });
+
+  it('should return NaN when reading from an empty buffer', function () {
+    const empty = util.createBuffer(); // no bytes added
+    const read = empty.getSignedInt(8);
+    assert.ok(Number.isNaN(read));
+  });
+
+  it('should return NaN when there are not enough bytes for the requested size', function () {
+    const small = bufferFromHex('01'); // only 1 byte
+    const read = small.getSignedInt(16);
+    assert.ok(Number.isNaN(read));
+  });
+
+  it('should advance pointer correctly when reading two 16‑bit signed ints sequentially', function () {
+    const seq = bufferFromHex('01020304'); // 0x01 0x02 0x03 0x04
+    const first = seq.getSignedInt(16);   // reads 0x0102 -> 258
+    const second = seq.getSignedInt(16);  // reads 0x0304 -> 772
+    assert.strictEqual(first, 258);
+    assert.strictEqual(second, 772);
+  });
+
+  it('should advance pointer after an 8‑bit read followed by a 16‑bit read', function () {
+    const combo = bufferFromHex('010203'); // 0x01 0x02 0x03
+    const first = combo.getSignedInt(8);   // reads 0x01 -> 1
+    const second = combo.getSignedInt(16); // reads 0x0203 -> 515
+    assert.strictEqual(first, 1);
+    assert.strictEqual(second, 515);
+  });
+
+  it('should have read pointer at the expected offset after the two reads above', function () {
+    const combo = bufferFromHex('010203'); // 0x01 0x02 0x03
+    combo.getSignedInt(8);   // consume first byte
+    combo.getSignedInt(16);  // consume next two bytes
+    assert.strictEqual(combo.read, 3); // all three bytes consumed
   });
 });

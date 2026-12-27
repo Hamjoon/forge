@@ -1,94 +1,210 @@
 const assert = require('assert');
-const node_forge = require('node-forge');
 const zlib = require('zlib');
+const node_forge = require('node-forge');
+
+const util = node_forge.util;
+function makeApi(binary) {
+  return {
+    deflate: function (b64) {
+      // The incoming data is irrelevant for these tests; we just return the
+      // pre‑crafted binary payload.
+      return { rval: util.encode64(binary) };
+    }
+  };
+}
+function makeApiWithResult(result) {
+  return { deflate: function () { return result; } };
+}
+function escapeBinary(bin) {
+  return bin.replace(/[\s\S]/g, c => {
+    const code = c.charCodeAt(0);
+    return code < 32 || code > 126 ? '\\x' + code.toString(16).padStart(2, '0') : c;
+  });
+}
 
 describe('util.deflate', function () {
-  // mock flash‑like API that mimics the real deflate method
-  let api;
+  let mockApi;
 
-  // helper: turn a Buffer into a binary‑encoded string (one byte per char)
-  function bufferToBinary(buf) {
-    return Buffer.from(buf).toString('binary');
-  }
-
+  // Create a mock flash‑like API that mimics the interface used by util.deflate.
+  // The API receives a base64‑encoded binary string, decodes it, compresses it
+  // with Node's zlib (producing a standard zlib stream), and returns an object
+  // with a `rval` property containing the base64‑encoded compressed data.
   before(function () {
-    // nothing global to set up
-  });
-
-  beforeEach(function () {
-    // create a fresh mock API for each test
-    api = {
-      /**
-       * Simulate the flash API's deflate method.
-       * It receives a binary string, compresses it with zlib (which
-       * produces a zlib‑wrapped DEFLATE stream), and returns an object
-       * whose `rval` property is a base64‑encoded version of that binary
-       * string – exactly what `util.deflate` expects.
-       *
-       * @param {string} bytes – binary string to compress
-       * @returns {{rval:string}}
-       */
-      deflate(bytes) {
-        // Node's zlib.deflateSync returns a Buffer containing the zlib
-        // header, DEFLATE data, and Adler‑32 trailer.
-        const compressedBuf = zlib.deflateSync(Buffer.from(bytes, 'binary'));
-
-        // Convert the Buffer to a binary string (forge's raw format)
-        const binary = bufferToBinary(compressedBuf);
-
-        // Encode that binary string as base64 using forge's own encoder
-        const b64 = node_forge.util.encode64(binary);
-
-        // Return the shape the real flash API would return
-        return { rval: b64 };
+    mockApi = {
+      deflate: function (b64) {
+        // Decode the base64 string to a binary‑encoded string.
+        const binary = Buffer.from(b64, 'base64').toString('binary');
+        // Convert the binary string to a Buffer so that zlib can work with it.
+        const buf = Buffer.from(binary, 'binary');
+        // Produce a zlib‑formatted (header + payload + Adler‑32 trailer) output.
+        const compressed = zlib.deflateSync(buf);
+        // Return the result in the same shape the real flash API would.
+        return { rval: compressed.toString('base64') };
       }
     };
   });
 
+  beforeEach(function () {
+    // No per‑test setup required at the moment.
+  });
+
   afterEach(function () {
-    // no per‑test teardown needed
+    // No per‑test teardown required at the moment.
   });
 
   after(function () {
-    // nothing to clean up globally
+    // Nothing to clean up globally.
   });
 
-  it('should return full zlib data when raw is false', function () {
-    const input = 'hello world';
+  it('should return a full zlib stream when raw is false', function () {
+    const input = 'The quick brown fox jumps over the lazy dog';
+    // Expected result: zlib‑formatted stream (header + payload + trailer)
+    const expected = zlib.deflateSync(Buffer.from(input, 'utf8')).toString('binary');
 
-    // Expected result: the exact binary string produced by zlib.deflateSync
-    const expectedBuf = zlib.deflateSync(Buffer.from(input, 'binary'));
-    const expectedBinary = bufferToBinary(expectedBuf);
-
-    const result = node_forge.util.deflate(api, input, false);
-    assert.strictEqual(result, expectedBinary, 'deflate without raw should return full zlib data');
+    const actual = node_forge.util.deflate(mockApi, input, false);
+    assert.strictEqual(actual, expected, 'deflate with raw=false did not match expected zlib output');
   });
 
-  it('should strip zlib header and trailer when raw is true', function () {
-    const input = 'hello world';
+  it('should strip the zlib header and trailer when raw is true', function () {
+    const input = 'The quick brown fox jumps over the lazy dog';
+    // Expected result: raw DEFLATE data (no header, no Adler‑32 trailer)
+    const expectedRaw = zlib.deflateRawSync(Buffer.from(input, 'utf8')).toString('binary');
 
-    // Full compressed data (zlib format)
-    const fullBuf = zlib.deflateSync(Buffer.from(input, 'binary'));
-
-    // Strip the first 2 bytes (header) and the last 4 bytes (Adler‑32 trailer)
-    const rawBuf = fullBuf.slice(2, fullBuf.length - 4);
-    const expectedRawBinary = bufferToBinary(rawBuf);
-
-    const result = node_forge.util.deflate(api, input, true);
-    assert.strictEqual(result, expectedRawBinary, 'deflate with raw should return only DEFLATE data');
+    const actualRaw = node_forge.util.deflate(mockApi, input, true);
+    assert.strictEqual(actualRaw, expectedRaw, 'deflate with raw=true did not return raw DEFLATE data');
   });
 
   it('should correctly handle empty input', function () {
     const input = '';
-
-    const fullBuf = zlib.deflateSync(Buffer.from(input, 'binary'));
-    const expectedFull = bufferToBinary(fullBuf);
-    const expectedRaw = bufferToBinary(fullBuf.slice(2, fullBuf.length - 4));
-
-    const resultFull = node_forge.util.deflate(api, input, false);
-    const resultRaw = node_forge.util.deflate(api, input, true);
-
-    assert.strictEqual(resultFull, expectedFull, 'empty input – full data');
-    assert.strictEqual(resultRaw, expectedRaw, 'empty input – raw data');
+    const expected = zlib.deflateSync(Buffer.from(input, 'utf8')).toString('binary');
+    const actual = node_forge.util.deflate(mockApi, input, false);
+    assert.strictEqual(actual, expected, 'deflate on empty string failed');
   });
+
+    it('returns a full zlib stream when raw is false', function () {
+        const input = 'The quick brown fox jumps over the lazy dog';
+        const expected = zlib.deflateSync(Buffer.from(input, 'utf8')).toString('binary');
+        const api = {
+          deflate: function (b64) {
+            // mimic the real flash API: compress with zlib and return base64
+            const binary = Buffer.from(b64, 'base64').toString('binary');
+            const buf = Buffer.from(binary, 'binary');
+            const compressed = zlib.deflateSync(buf);
+            return { rval: compressed.toString('base64') };
+          }
+        };
+        const actual = util.deflate(api, input, false);
+        assert.strictEqual(actual, expected, 'deflate with raw=false did not match expected zlib output');
+      });
+
+    it('strips header/trailer correctly for various raw flag scenarios', function () {
+        const cases = [
+          {
+            description: 'raw = false → full stream returned',
+            binary: '\x78\x9cABCDTRLR',
+            raw: false,
+            expected: '\x78\x9cABCDTRLR'
+          },
+          {
+            description: 'raw = true, FLG without 0x20 → 2‑byte header stripped',
+            binary: '\x78\x01ABCDTRLR',
+            raw: true,
+            expected: 'ABCD'
+          },
+          {
+            description: 'raw = true, FLG with 0x20 → 6‑byte header+dict stripped',
+            binary: '\x78\x21DICTABCDTRLR',
+            raw: true,
+            expected: 'ABCD'
+          }
+        ];
+    
+        cases.forEach(c => {
+          const api = makeApi(c.binary);
+          const actual = util.deflate(api, 'irrelevant', c.raw);
+          assert.strictEqual(actual, c.expected, `Failed case: ${c.description}`);
+        });
+      });
+
+    it('does not strip when raw argument is omitted (undefined)', function () {
+        const binary = '\x78\x01PAYLOAD\x00\x00\x00\x00';
+        const api = makeApi(binary);
+        const actual = util.deflate(api, 'any data');
+        assert.strictEqual(actual, binary, 'When raw is undefined the full stream must be returned');
+      });
+
+    it('returns empty string when raw=true and payload is empty', function () {
+        const binary = '\x78\x01\x00\x00\x00\x00'; // header + trailer only
+        const api = makeApi(binary);
+        const actual = util.deflate(api, 'irrelevant', true);
+        assert.strictEqual(actual, '', 'Empty payload should result in empty string after stripping');
+      });
+
+    it('handles raw=true with dict flag set and returns correct payload', function () {
+        const binary = '\x78\x20ABCDDATA\x12\x34\x56\x78';
+        const api = makeApi(binary);
+        const actual = util.deflate(api, "doesn't matter", true);
+        assert.strictEqual(actual, 'DATA', 'Payload after dict header should be "DATA"');
+      });
+
+    it('handles empty input string with raw=false', function () {
+        const api = {
+          deflate: function (b64) {
+            return { rval: util.encode64('') };
+          }
+        };
+        const actual = util.deflate(api, '', false);
+        assert.strictEqual(actual, '', 'Empty input should round‑trip to empty string');
+      });
+
+    it('throws TypeError when API object does not provide a deflate function', function () {
+        const api = {}; // no deflate
+        assert.throws(() => util.deflate(api, 'foo', false), TypeError);
+      });
+
+    it('throws TypeError when api.deflate returns {rval: null}', function () {
+        const api = makeApiWithResult({ rval: null });
+        assert.throws(() => util.deflate(api, 'anything', false), TypeError);
+      });
+
+    it('throws TypeError when api is undefined', function () {
+        assert.throws(() => util.deflate(undefined, 'any', false), TypeError);
+      });
+
+    it('throws TypeError when api is null', function () {
+        assert.throws(() => util.deflate(null, 'any', false), TypeError);
+      });
+
+    it('throws TypeError when api.deflate is not a function', function () {
+        const api = { deflate: 123 };
+        assert.throws(() => util.deflate(api, 'data', false), TypeError);
+      });
+
+    it('throws TypeError when api.deflate returns object without rval', function () {
+        const api = makeApiWithResult({});
+        assert.throws(() => util.deflate(api, 'any', false), TypeError);
+      });
+
+    it('throws TypeError when api.deflate returns non‑string rval', function () {
+        const api = makeApiWithResult({ rval: 123 });
+        assert.throws(() => util.deflate(api, 'any', false), TypeError);
+      });
+
+    it('throws TypeError when bytes argument is undefined', function () {
+        const api = {
+          deflate: function (b64) {
+            return { rval: util.encode64('') };
+          }
+        };
+        assert.throws(() => util.deflate(api, undefined, false), TypeError);
+      });
+
+    it('throws TypeError when bytes argument is not a string (e.g., number)', function () {
+        const api = {
+          deflate: function (b64) {
+            return { rval: util.encode64('') };
+          }
+        };
+        assert.throws(() => util.deflate(api, 12345, false), TypeError);
+      });
 });

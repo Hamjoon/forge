@@ -2,135 +2,103 @@ const assert = require('assert');
 const node_forge = require('node-forge');
 
 const forge = node_forge;
+const asn1 = forge.asn1;
+const oids = forge.pki.oids;
+
+const pki = forge.pki;
 
 describe('pki.certificateExtensionsFromAsn1', function () {
-  // Helper to build the ASN.1 structure that `certificateExtensionsFromAsn1`
-  // expects:  [3] EXPLICIT constructed containing a SEQUENCE of extension SEQUENCEs.
-  function buildExtensionsAsn1(extAsn1Array) {
-    // SEQUENCE that holds all extension SEQUENCEs
-    const extensionsSeq = node_forge.asn1.create(
-      node_forge.asn1.Class.UNIVERSAL,
-      node_forge.asn1.Type.SEQUENCE,
-      true,
-      extAsn1Array
-    );
+  // Hooks are kept for future extensions; they are currently no‑ops.
+  before(function () { });
+  beforeEach(function () { });
+  afterEach(function () { });
+  after(function () { });
 
-    // Context‑specific tag [3] that wraps the above SEQUENCE
-    return node_forge.asn1.create(
-      node_forge.asn1.Class.CONTEXT_SPECIFIC,
-      3,
-      true,
-      [extensionsSeq]
-    );
-  }
-
-  it('should correctly parse a critical keyUsage extension and a non‑critical basicConstraints extension', function () {
-    const pki = node_forge.pki;
-    const asn1 = node_forge.asn1;
-
-    // ----- keyUsage extension (critical) -----
+  it('should correctly parse keyUsage, basicConstraints and subjectAltName extensions', function () {
+    // ----- keyUsage extension (digitalSignature + keyEncipherment) -----
     const keyUsageExt = {
-      name: 'keyUsage',
-      critical: true,
+      id: oids.keyUsage,
+      critical: false,
       digitalSignature: true,
-      nonRepudiation: true,
-      keyEncipherment: true,
-      dataEncipherment: false,
-      keyAgreement: false,
-      keyCertSign: false,
-      cRLSign: false,
-      encipherOnly: false,
-      decipherOnly: false
+      keyEncipherment: true
     };
-    const keyUsageAsn1 = pki.certificateExtensionToAsn1(keyUsageExt);
+    const keyUsageAsn1 = forge.pki.certificateExtensionToAsn1(keyUsageExt);
 
-    // ----- basicConstraints extension (non‑critical) -----
+    // ----- basicConstraints extension (cA = true, pathLenConstraint = 2) -----
     const basicConstraintsExt = {
-      name: 'basicConstraints',
+      id: oids.basicConstraints,
+      critical: false,
       cA: true,
-      pathLenConstraint: 0,
-      critical: false
+      pathLenConstraint: 2
     };
-    const basicConstraintsAsn1 = pki.certificateExtensionToAsn1(basicConstraintsExt);
+    const basicConstraintsAsn1 = forge.pki.certificateExtensionToAsn1(basicConstraintsExt);
 
-    // Build the full extensions ASN.1 object
-    const extensionsAsn1 = buildExtensionsAsn1([keyUsageAsn1, basicConstraintsAsn1]);
+    // ----- subjectAltName extension (DNS + IP) -----
+    const altNames = [
+      { type: 2, value: 'example.com' },               // dNSName
+      { type: 7, value: '', ip: '192.168.0.1' }        // IPAddress
+    ];
+    const subjectAltNameExt = {
+      id: oids.subjectAltName,
+      critical: false,
+      altNames: altNames
+    };
+    const subjectAltNameAsn1 = forge.pki.certificateExtensionToAsn1(subjectAltNameExt);
 
-    // Invoke the function under test
-    const parsed = pki.certificateExtensionsFromAsn1(extensionsAsn1);
-
-    // ----- Assertions -----
-    assert.strictEqual(Array.isArray(parsed), true, 'Result should be an array');
-    assert.strictEqual(parsed.length, 2, 'Should parse exactly two extensions');
-
-    // keyUsage (first element)
-    const parsedKeyUsage = parsed[0];
-    assert.strictEqual(parsedKeyUsage.name, 'keyUsage');
-    assert.strictEqual(parsedKeyUsage.id, pki.oids.keyUsage);
-    assert.strictEqual(parsedKeyUsage.critical, true);
-    assert.strictEqual(parsedKeyUsage.digitalSignature, true);
-    assert.strictEqual(parsedKeyUsage.nonRepudiation, true);
-    assert.strictEqual(parsedKeyUsage.keyEncipherment, true);
-    assert.strictEqual(parsedKeyUsage.dataEnciphering, false);
-    assert.strictEqual(parsedKeyUsage.keyAgreement, false);
-    assert.strictEqual(parsedKeyUsage.keyCertSign, false);
-    assert.strictEqual(parsedKeyUsage.cRLSign, false);
-    assert.strictEqual(parsedKeyUsage.encipherOnly, false);
-    assert.strictEqual(parsedKeyUsage.decipherOnly, false);
-
-    // basicConstraints (second element)
-    const parsedBC = parsed[1];
-    assert.strictEqual(parsedBC.name, 'basicConstraints');
-    assert.strictEqual(parsedBC.id, pki.oids.basicConstraints);
-    assert.strictEqual(parsedBC.critical, false);
-    assert.strictEqual(parsedBC.cA, true);
-    assert.strictEqual(parsedBC.pathLenConstraint, 0);
-  });
-
-  it('should handle an unknown extension OID gracefully', function () {
-    const pki = node_forge.pki;
-    const asn1 = node_forge.asn1;
-
-    // Create a dummy extension with an OID that is not known to forge
-    const unknownOid = '1.2.3.4.5.6.7.8.9';
-    const dummyValue = asn1.create(
-      asn1.Class.UNIVERSAL,
-      asn1.Type.OCTETSTRING,
-      false,
-      'dummy'
-    );
-    const dummyExtSeq = asn1.create(
+    // Build the ASN.1 structure that mimics the captured extensions:
+    //   [3] EXPLICIT Extensions ::= SEQUENCE OF Extension
+    //   The validator captures it as a context‑specific container whose
+    //   value is an array containing a single SEQUENCE of extensions.
+    const extensionsSeq = asn1.create(
       asn1.Class.UNIVERSAL,
       asn1.Type.SEQUENCE,
       true,
-      [
-        // extnID
-        asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.OID,
-          false,
-          asn1.oidToDer(unknownOid).getBytes()
-        ),
-        // extnValue (no critical flag)
-        asn1.create(
-          asn1.Class.UNIVERSAL,
-          asn1.Type.OCTETSTRING,
-          false,
-          asn1.toDer(dummyValue).getBytes()
-        )
-      ]
+      [keyUsageAsn1, basicConstraintsAsn1, subjectAltNameAsn1]
     );
 
-    const extensionsAsn1 = buildExtensionsAsn1([dummyExtSeq]);
+    const capturedExts = asn1.create(
+      asn1.Class.CONTEXT_SPECIFIC,
+      3,
+      true,
+      [] // value will hold the SEQUENCE of extensions
+    );
+    capturedExts.value.push(extensionsSeq);
 
-    const parsed = pki.certificateExtensionsFromAsn1(extensionsAsn1);
+    // Invoke the function under test
+    const parsed = forge.pki.certificateExtensionsFromAsn1(capturedExts);
 
-    assert.strictEqual(parsed.length, 1, 'Should parse the single unknown extension');
-    const parsedUnknown = parsed[0];
-    assert.strictEqual(parsedUnknown.id, unknownOid);
-    // No name property because OID is unknown
-    assert.strictEqual(parsedUnknown.name, undefined);
-    // The raw value should be present (as a string of bytes)
-    assert.strictEqual(typeof parsedUnknown.value, 'string');
+    // ----- Assertions -----
+    assert.strictEqual(parsed.length, 3, 'Should parse three extensions');
+
+    // keyUsage
+    const parsedKU = parsed.find(e => e.id === oids.keyUsage);
+    assert.ok(parsedKU, 'keyUsage extension should be present');
+    assert.strictEqual(parsedKU.digitalSignature, true, 'digitalSignature flag');
+    assert.strictEqual(parsedKU.keyEncipherment, true, 'keyEncipherment flag');
+    // other flags default to false
+    assert.strictEqual(parsedKU.nonRepudiation, false);
+    assert.strictEqual(parsedKU.keyCertSign, false);
+    assert.strictEqual(parsedKU.cRLSign, false);
+    assert.strictEqual(parsedKU.encipherOnly, false);
+    assert.strictEqual(parsedKU.decipherOnly, false);
+
+    // basicConstraints
+    const parsedBC = parsed.find(e => e.id === oids.basicConstraints);
+    assert.ok(parsedBC, 'basicConstraints extension should be present');
+    assert.strictEqual(parsedBC.cA, true, 'cA flag should be true');
+    assert.strictEqual(parsedBC.pathLenConstraint, 2, 'pathLenConstraint should be 2');
+
+    // subjectAltName
+    const parsedSAN = parsed.find(e => e.id === oids.subjectAltName);
+    assert.ok(parsedSAN, 'subjectAltName extension should be present');
+    assert.ok(Array.isArray(parsedSAN.altNames), 'altNames should be an array');
+    // DNS name
+    const dnsAlt = parsedSAN.altNames.find(a => a.type === 2);
+    assert.ok(dnsAlt, 'DNS altName should be present');
+    assert.strictEqual(dnsAlt.value, 'example.com');
+    // IP address
+    const ipAlt = parsedSAN.altNames.find(a => a.type === 7);
+    assert.ok(ipAlt, 'IP altName should be present');
+    assert.strictEqual(ipAlt.ip, '192.168.0.1');
   });
 });

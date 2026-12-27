@@ -1,70 +1,65 @@
 const assert = require('assert');
 const forge = require('node-forge');
-const pki = forge.pki;
 
 describe('pki.privateKeyFromAsn1', function () {
-  let keypair; // will hold a generated RSA key‑pair
+  let keypair; // will hold a generated RSA key-pair
 
-  // Generate a small (512‑bit) RSA key‑pair once for all tests.
+  // Generate a small RSA key-pair once for all tests (speed vs security)
   before(function () {
-    // generateKeyPair is synchronous when no callback is supplied.
-    keypair = pki.rsa.generateKeyPair({ bits: 512, e: 0x10001 });
-    // sanity check – the generated object must contain the expected fields
-    assert(
-      keypair.privateKey && keypair.privateKey.n && keypair.privateKey.e,
-      'Failed to generate RSA key pair'
-    );
+    // generateKeyPair without callback returns the keys synchronously
+    // use 512 bits to keep the test fast while still exercising all fields
+    keypair = forge.pki.rsa.generateKeyPair(512);
+    assert(keypair && keypair.privateKey && keypair.publicKey, 'Key pair generation failed');
   });
 
-  it('should correctly parse a PrivateKeyInfo ASN.1 structure', function () {
-    // Convert the private key to a PrivateKeyInfo ASN.1 object.
-    const asn1PrivInfo = pki.privateKeyToAsn1(keypair.privateKey);
-
-    // Use the focal function to read the ASN.1 back into a key object.
-    const parsedKey = pki.privateKeyFromAsn1(asn1PrivInfo);
-
-    // Verify that all key components match the original.
-    assert(parsedKey.n.equals(keypair.privateKey.n), 'Modulus (n) does not match');
-    assert(parsedKey.e.equals(keypair.privateKey.e), 'Public exponent (e) does not match');
-    assert(parsedKey.d.equals(keypair.privateKey.d), 'Private exponent (d) does not match');
-    assert(parsedKey.p.equals(keypair.privateKey.p), 'Prime p does not match');
-    assert(parsedKey.q.equals(keypair.privateKey.q), 'Prime q does not match');
-    assert(parsedKey.dP.equals(keypair.privateKey.dP), 'dP does not match');
-    assert(parsedKey.dQ.equals(keypair.privateKey.dQ), 'dQ does not match');
-    assert(parsedKey.qInv.equals(keypair.privateKey.qInv), 'qInv does not match');
+  after(function () {
+    // Clean up the reference (not strictly necessary)
+    keypair = null;
   });
 
-  it('should correctly parse a raw RSAPrivateKey ASN.1 structure', function () {
-    // Convert the private key to a raw RSAPrivateKey ASN.1 object.
-    const asn1RsaPriv = pki.privateKeyToRSAPrivateKey(keypair.privateKey);
+  it('should round‑trip a plain RSAPrivateKey ASN.1 object', function () {
+    // Convert the private key to an ASN.1 RSAPrivateKey structure
+    const asn1Priv = forge.pki.privateKeyToAsn1(keypair.privateKey);
+    // Convert it back to a Forge private key object
+    const recovered = forge.pki.privateKeyFromAsn1(asn1Priv);
 
-    // The focal function should also accept this format.
-    const parsedKey = pki.privateKeyFromAsn1(asn1RsaPriv);
-
-    // Verify the components again.
-    assert(parsedKey.n.equals(keypair.privateKey.n), 'Modulus (n) does not match');
-    assert(parsedKey.e.equals(keypair.privateKey.e), 'Public exponent (e) does not match');
-    assert(parsedKey.d.equals(keypair.privateKey.d), 'Private exponent (d) does not match');
-    assert(parsedKey.p.equals(keypair.privateKey.p), 'Prime p does not match');
-    assert(parsedKey.q.equals(keypair.privateKey.q), 'Prime q does not match');
-    assert(parsedKey.dP.equals(keypair.privateKey.dP), 'dP does not match');
-    assert(parsedKey.dQ.equals(keypair.privateKey.dQ), 'dQ does not match');
-    assert(parsedKey.qInv.equals(keypair.privateKey.qInv), 'qInv does not match');
+    // Compare all the BigInteger components (hex string is a convenient comparison)
+    const components = ['n', 'e', 'd', 'p', 'q', 'dP', 'dQ', 'qInv'];
+    components.forEach(comp => {
+      const originalHex = keypair.privateKey[comp].toString(16);
+      const recoveredHex = recovered[comp].toString(16);
+      assert.strictEqual(recoveredHex, originalHex, `Component ${comp} differs`);
+    });
   });
 
-  it('should throw an error when given an invalid ASN.1 object', function () {
-    // Build a deliberately malformed ASN.1 object (just an INTEGER).
-    const badAsn1 = forge.asn1.create(
+  it('should accept a PrivateKeyInfo wrapper around RSAPrivateKey', function () {
+    // First create the plain RSAPrivateKey ASN.1 object
+    const asn1Priv = forge.pki.privateKeyToAsn1(keypair.privateKey);
+    // Wrap it in a PrivateKeyInfo structure
+    const wrapped = forge.pki.wrapRsaPrivateKey(asn1Priv);
+    // Decode using the same function – it should recognise the wrapper
+    const recovered = forge.pki.privateKeyFromAsn1(wrapped);
+
+    // Verify the same set of components as before
+    const components = ['n', 'e', 'd', 'p', 'q', 'dP', 'dQ', 'qInv'];
+    components.forEach(comp => {
+      const originalHex = keypair.privateKey[comp].toString(16);
+      const recoveredHex = recovered[comp].toString(16);
+      assert.strictEqual(recoveredHex, originalHex, `Component ${comp} differs`);
+    });
+  });
+
+  it('should throw an error for malformed ASN.1 data', function () {
+    // Construct a deliberately invalid ASN.1 object (e.g., an empty SEQUENCE)
+    const invalidAsn1 = forge.asn1.create(
       forge.asn1.Class.UNIVERSAL,
-      forge.asn1.Type.INTEGER,
-      false,
-      forge.util.hexToBytes('01')
+      forge.asn1.Type.SEQUENCE,
+      true,
+      [] // no children – does not satisfy the PrivateKeyInfo validator
     );
 
-    assert.throws(
-      () => pki.privateKeyFromAsn1(badAsn1),
-      /Cannot read private key/,
-      'Expected an error for invalid ASN.1 structure'
-    );
+    assert.throws(() => {
+      forge.pki.privateKeyFromAsn1(invalidAsn1);
+    }, /Cannot read private key/);
   });
 });

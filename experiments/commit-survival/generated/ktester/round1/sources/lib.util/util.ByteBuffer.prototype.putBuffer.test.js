@@ -1,304 +1,220 @@
 const assert = require('assert');
 const node_forge = require('node-forge');
 
+const util = node_forge.util;
+
 describe('util.ByteBuffer.prototype.putBuffer', function () {
-  // No special global setup needed for these tests
+  // Buffers that will be used in the tests
+  let srcBuffer;
+  let dstBuffer;
+
+  // Runs once before all tests in this suite
   before(function () {
-    // Ensure the ByteBuffer alias points to ByteStringBuffer (as in the library)
-    assert.strictEqual(typeof node_forge.util.ByteBuffer, 'function');
+    // No global initialization needed for this module
   });
 
+  // Runs before each individual test
   beforeEach(function () {
-    // Nothing to initialise before each test
+    // Create a source buffer containing the string "123"
+    srcBuffer = new node_forge.util.ByteBuffer('123');
+    // Create a destination buffer containing the string "abc"
+    dstBuffer = new node_forge.util.ByteBuffer('abc');
   });
 
+  // Runs after each individual test
   afterEach(function () {
-    // Nothing to clean up after each test
+    // Explicitly release references (helps garbage collection in long test runs)
+    srcBuffer = null;
+    dstBuffer = null;
   });
 
+  // Runs once after all tests in this suite have finished
   after(function () {
-    // No global teardown required
+    // No cleanup required
   });
 
-  it('should copy bytes from source buffer to target buffer and clear source', function () {
-    // Create two ByteBuffer instances
-    const target = new node_forge.util.ByteBuffer(); // empty buffer
-    const source = new node_forge.util.ByteBuffer();
+  it('should copy all bytes from source to destination and clear source', function () {
+    // Call the method under test
+    const ret = dstBuffer.putBuffer(srcBuffer);
 
-    // Populate source with known data
-    const data = 'Hello, Forge!';
-    source.putBytes(data);
+    // The method should be chainable and return the destination buffer
+    assert.strictEqual(ret, dstBuffer, 'putBuffer should return the destination buffer');
 
-    // Verify source contains the data before the operation
-    assert.strictEqual(source.bytes(), data);
-    assert.strictEqual(source.isEmpty(), false);
-    assert.strictEqual(target.isEmpty(), true);
+    // Destination buffer should now contain the original bytes followed by the source bytes
+    const expectedDst = 'abc123'; // concatenated binary string
+    assert.strictEqual(dstBuffer.getBytes(), expectedDst, 'Destination buffer should contain concatenated data');
 
-    // Perform the putBuffer operation
-    const ret = target.putBuffer(source);
-
-    // The method should return the target buffer (this)
-    assert.strictEqual(ret, target, 'putBuffer should return the target buffer for chaining');
-
-    // After copying, target should contain the data
-    assert.strictEqual(target.bytes(), data, 'target buffer should contain the copied bytes');
-
-    // Source buffer should be cleared (empty) because getBytes() clears it
-    assert.strictEqual(source.isEmpty(), true, 'source buffer should be empty after putBuffer');
-    assert.strictEqual(source.bytes(), '', 'source buffer bytes should be empty string');
+    // Source buffer should be emptied after the operation
+    assert.strictEqual(srcBuffer.getBytes(), '', 'Source buffer should be empty after putBuffer');
   });
 
-  it('should work correctly when source buffer is empty', function () {
-    const target = new node_forge.util.ByteBuffer();
-    const source = new node_forge.util.ByteBuffer(); // empty
+  it('should handle an empty source buffer without altering destination', function () {
+    // Empty the source buffer explicitly
+    srcBuffer.clear();
 
-    // Ensure both are empty initially
-    assert.strictEqual(target.isEmpty(), true);
-    assert.strictEqual(source.isEmpty(), true);
+    // Perform the operation
+    const ret = dstBuffer.putBuffer(srcBuffer);
 
-    // Call putBuffer with an empty source
-    const ret = target.putBuffer(source);
+    // Verify chainability
+    assert.strictEqual(ret, dstBuffer, 'putBuffer should return the destination buffer');
 
-    // Return value should still be the target
-    assert.strictEqual(ret, target);
+    // Destination should remain unchanged
+    assert.strictEqual(dstBuffer.getBytes(), 'abc', 'Destination buffer should be unchanged when source is empty');
 
-    // Both buffers should remain empty
-    assert.strictEqual(target.isEmpty(), true);
-    assert.strictEqual(source.isEmpty(), true);
-    assert.strictEqual(target.bytes(), '');
-    assert.strictEqual(source.bytes(), '');
+    // Source should still be empty
+    assert.strictEqual(srcBuffer.getBytes(), '', 'Source buffer should remain empty');
   });
 
-  it('should allow chaining of multiple putBuffer calls', function () {
-    const bufA = new node_forge.util.ByteBuffer();
-    const bufB = new node_forge.util.ByteBuffer();
-    const bufC = new node_forge.util.ByteBuffer();
+  it('should work when both buffers are newly created (no initial data)', function () {
+    // Create fresh empty buffers
+    const emptySrc = new node_forge.util.ByteBuffer();
+    const emptyDst = new node_forge.util.ByteBuffer();
 
-    bufB.putBytes('ABC');
-    bufC.putBytes('123');
+    // Put empty source into empty destination
+    emptyDst.putBuffer(emptySrc);
 
-    // Chain putBuffer calls
-    bufA.putBuffer(bufB).putBuffer(bufC);
-
-    // After chaining, bufA should contain concatenated data
-    assert.strictEqual(bufA.bytes(), 'ABC123');
-
-    // Both source buffers should be cleared
-    assert.strictEqual(bufB.isEmpty(), true);
-    assert.strictEqual(bufC.isEmpty(), true);
+    // Both should still be empty
+    assert.strictEqual(emptyDst.getBytes(), '', 'Destination should stay empty');
+    assert.strictEqual(emptySrc.getBytes(), '', 'Source should stay empty');
   });
 
-  it('copies bytes from a non‑empty source buffer to an empty destination', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = new node_forge.util.ByteBuffer();
+    it('copies all bytes from source to destination and clears source', function () {
+          const ret = dstBuffer.putBuffer(srcBuffer);
+          assert.strictEqual(ret, dstBuffer, 'should be chainable');
+          // destination now contains "abc123"
+          assert.strictEqual(dstBuffer.getBytes(), 'abc123', 'destination data');
+          // source cleared
+          assert.strictEqual(srcBuffer.getBytes(), '', 'source cleared');
+        });
 
-    src.putBytes('ABC');
+    it('appends to an already‑populated target buffer', function () {
+          const target = new util.ByteBuffer('123');
+          const src = new util.ByteBuffer('XYZ');
+          const ret = target.putBuffer(src);
+          assert.strictEqual(ret, target);
+          assert.strictEqual(target.getBytes(), '123XYZ');
+          assert.strictEqual(src.getBytes(), '');
+        });
 
-    // sanity checks before the operation
-    assert.strictEqual(src.bytes(), 'ABC');
-    assert.strictEqual(src.isEmpty(), false);
-    assert.strictEqual(dst.isEmpty(), true);
+    it('handles empty source without altering destination', function () {
+          srcBuffer.clear(); // make source empty
+          const ret = dstBuffer.putBuffer(srcBuffer);
+          assert.strictEqual(ret, dstBuffer);
+          assert.strictEqual(dstBuffer.getBytes(), 'abc');
+          assert.strictEqual(srcBuffer.getBytes(), '');
+        });
 
-    const ret = dst.putBuffer(src);
+    it('handles both buffers empty (no‑op)', function () {
+          const emptySrc = new util.ByteBuffer();
+          const emptyDst = new util.ByteBuffer();
+          const ret = emptyDst.putBuffer(emptySrc);
+          assert.strictEqual(ret, emptyDst);
+          assert.strictEqual(emptyDst.getBytes(), '');
+          assert.strictEqual(emptySrc.getBytes(), '');
+        });
 
-    // `putBuffer` should be chainable
-    assert.strictEqual(ret, dst);
-    // destination now contains the copied bytes
-    assert.strictEqual(dst.bytes(), 'ABC');
-    // source has been cleared by getBytes()
-    assert.strictEqual(src.isEmpty(), true);
-    assert.strictEqual(src.bytes(), '');
-  });
+    it('copies from a source with a non‑zero read pointer (unread bytes only)', function () {
+          const src = new util.ByteBuffer('hello');
+          src.read = 2; // unread part = "llo"
+          const target = new util.ByteBuffer('ABC');
+          target.putBuffer(src);
+          // target should now be "ABCllo"
+          assert.strictEqual(target.getBytes(), 'ABCllo');
+          // source cleared
+          assert.strictEqual(src.getBytes(), '');
+        });
 
-  it('copies only the unread portion of a partially‑read source buffer', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = new node_forge.util.ByteBuffer();
+    it('source fully consumed (read === length) results in no data appended but source cleared', function () {
+          const src = new util.ByteBuffer('SRC');
+          src.read = src.length(); // read pointer at end
+          const target = new util.ByteBuffer('TARGET');
+          target.putBuffer(src);
+          assert.strictEqual(target.getBytes(), 'TARGET');
+          assert.strictEqual(src.getBytes(), '');
+        });
 
-    src.putBytes('12345');
-    // advance read pointer by two bytes
-    src.getByte();
-    src.getByte(); // read = 2, remaining = '345'
+    it('target with non‑zero read pointer remains unchanged after putBuffer', function () {
+          const target = new util.ByteBuffer('abc');
+          target.read = 1; // unread part "bc"
+          const src = new util.ByteBuffer('XYZ');
+          target.putBuffer(src);
+          // underlying data should be "abcXYZ"
+          assert.strictEqual(target.bytes(), 'abcXYZ');
+          // read pointer stays at 1
+          assert.strictEqual(target.read, 1);
+          // source cleared
+          assert.strictEqual(src.getBytes(), '');
+        });
 
-    const ret = dst.putBuffer(src);
-    assert.strictEqual(ret, dst);
-    assert.strictEqual(dst.bytes(), '345');
-    // source cleared
-    assert.strictEqual(src.isEmpty(), true);
-  });
+    it('mock source object with getBytes() works (no state to clear)', function () {
+          const mock = { getBytes: function () { return 'BBB'; } };
+          const target = new util.ByteBuffer('AAA');
+          const ret = target.putBuffer(mock);
+          assert.strictEqual(ret, target);
+          assert.strictEqual(target.getBytes(), 'AAABBB');
+          // mock has no clear method – nothing to verify
+        });
 
-  it('leaves destination unchanged when source buffer is empty', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = new node_forge.util.ByteBuffer(); // empty
+    it('source getBytes throws – error propagates and target unchanged', function () {
+          const src = { getBytes: function () { throw new Error('boom'); } };
+          const target = new util.ByteBuffer('orig');
+          assert.throws(() => target.putBuffer(src), /boom/);
+          // target unchanged
+          assert.strictEqual(target.bytes(), 'orig');
+        });
 
-    const ret = dst.putBuffer(src);
-    assert.strictEqual(ret, dst);
-    assert.strictEqual(dst.isEmpty(), true);
-    assert.strictEqual(src.isEmpty(), true);
-  });
+    it('source getBytes returns a non‑string (number) – value coerced to string', function () {
+          const src = { getBytes: function () { return 12345; } };
+          const target = new util.ByteBuffer('orig');
+          const ret = target.putBuffer(src);
+          assert.strictEqual(ret, target);
+          assert.strictEqual(target.getBytes(), 'orig12345');
+        });
 
-  it('appends source bytes to an already populated destination buffer', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = new node_forge.util.ByteBuffer();
+    it('self‑copy (putBuffer on the same instance) preserves data', function () {
+          const buf = new util.ByteBuffer('self');
+          // putBuffer on itself
+          const ret = buf.putBuffer(buf);
+          assert.strictEqual(ret, buf);
+          // data should still be "self"
+          assert.strictEqual(buf.getBytes(), 'self');
+          // read pointer should be reset to 0 after clear()
+          assert.strictEqual(buf.read, 0);
+        });
 
-    dst.putBytes('XYZ');
-    src.putBytes('AB');
+    it('source read pointer beyond data length yields empty slice, source cleared', function () {
+          const src = new util.ByteBuffer('B');
+          src.read = 5; // beyond length
+          const target = new util.ByteBuffer('A');
+          target.putBuffer(src);
+          assert.strictEqual(target.getBytes(), 'A'); // unchanged
+          assert.strictEqual(src.getBytes(), '');
+        });
 
-    dst.putBuffer(src);
-    assert.strictEqual(dst.bytes(), 'XYZAB');
-    assert.strictEqual(src.isEmpty(), true);
-  });
+    it('throws when buffer is null', function () {
+          const target = new util.ByteBuffer();
+          assert.throws(() => target.putBuffer(null), TypeError);
+        });
 
-  it('accepts a plain object with a getBytes() method (no clear called)', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = { getBytes: () => 'hello' };
+    it('throws when buffer is undefined', function () {
+          const target = new util.ByteBuffer();
+          assert.throws(() => target.putBuffer(undefined), TypeError);
+        });
 
-    dst.putBuffer(src);
-    assert.strictEqual(dst.bytes(), 'hello');
-    // source object is untouched – we cannot check a "cleared" state,
-    // but it should still be the same reference.
-    assert.strictEqual(typeof src.getBytes, 'function');
-  });
+    it('throws when buffer is a primitive (number)', function () {
+          const target = new util.ByteBuffer();
+          assert.throws(() => target.putBuffer(42), TypeError);
+        });
 
-  it('throws when the argument does not provide a getBytes() method', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const bad = { foo: 'bar' };
+    it('throws when buffer.getBytes is not a function (property is number)', function () {
+          const target = new util.ByteBuffer();
+          const bad = { getBytes: 123 };
+          assert.throws(() => target.putBuffer(bad), TypeError);
+        });
 
-    assert.throws(() => {
-      dst.putBuffer(bad);
-    }, TypeError);
-  });
-
-  it('preserves destination read pointer when destination has been partially read', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = new node_forge.util.ByteBuffer();
-
-    dst.putBytes('XYZ');
-    dst.getByte(); // read = 1, data still "XYZ"
-    src.putBytes('ABC');
-
-    dst.putBuffer(src);
-    // After appending, the unread portion should be "YZABC"
-    // (the already‑read byte is not part of the result of bytes())
-    assert.strictEqual(dst.bytes(), 'YZABC');
-    assert.strictEqual(dst.read, 1);
-    assert.strictEqual(src.isEmpty(), true);
-  });
-
-  it('self‑put (buffer.putBuffer(buffer)) is a no‑op and leaves data unchanged', function () {
-    const buf = new node_forge.util.ByteBuffer();
-    buf.putBytes('hello');
-
-    // capture initial state
-    const beforeData = buf.bytes();
-    const beforeRead = buf.read;
-
-    buf.putBuffer(buf);
-    // after self‑put the data should be identical and read reset to 0
-    assert.strictEqual(buf.bytes(), beforeData);
-    assert.strictEqual(buf.read, 0);
-  });
-
-  it('propagates an Error thrown by the source getBytes() method', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = {
-      getBytes: () => { throw new Error('boom'); }
-    };
-
-    assert.throws(() => {
-      dst.putBuffer(src);
-    }, /boom/);
-  });
-
-  it('coerces non‑string return values from getBytes() to strings', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = {
-      getBytes: () => 12345 // number, not a string
-    };
-
-    dst.putBuffer(src);
-    assert.strictEqual(dst.bytes(), '12345');
-  });
-
-  it('copies only unread bytes after the source has been compacted', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = new node_forge.util.ByteBuffer();
-
-    src.putBytes('123456');
-    src.getBytes(2); // read pointer = 2, remaining = '3456'
-    src.compact();   // moves remaining bytes to start, read = 0
-
-    dst.putBuffer(src);
-    assert.strictEqual(dst.bytes(), '3456');
-    assert.strictEqual(src.isEmpty(), true);
-  });
-
-  it('handles a source that is empty but has a non‑zero read pointer', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = new node_forge.util.ByteBuffer();
-
-    src.putBytes('XYZ');
-    src.getBytes(3); // now read = 3, length = 0 (empty)
-
-    const ret = dst.putBuffer(src);
-    assert.strictEqual(ret, dst);
-    // destination unchanged (still empty)
-    assert.strictEqual(dst.isEmpty(), true);
-    // source cleared by getBytes() (read reset to 0)
-    assert.strictEqual(src.isEmpty(), true);
-    assert.strictEqual(src.read, 0);
-  });
-
-  // -----------------------------------------------------------------
-  // Test invalid arguments – previously used an undefined `name` variable.
-  // We now iterate over a set of values that should all cause a TypeError.
-  // -----------------------------------------------------------------
-  const invalidValues = [
-    null,
-    undefined,
-    42,
-    'string',
-    {},
-    [],
-    true,
-    Symbol('sym')
-  ];
-
-  invalidValues.forEach((val) => {
-    it(`throws TypeError when called with ${JSON.stringify(val)}`, function () {
-      const dst = new node_forge.util.ByteBuffer();
-      assert.throws(() => {
-        dst.putBuffer(val);
-      }, TypeError);
-    });
-  });
-
-  it('propagates a non‑Error value thrown by source getBytes()', function () {
-    const dst = new node_forge.util.ByteBuffer();
-    const src = {
-      getBytes: () => { throw 'boom'; } // throwing a string
-    };
-
-    try {
-      dst.putBuffer(src);
-      // If we get here, the test failed
-      assert.fail('Expected a non‑Error value to be thrown');
-    } catch (e) {
-      // The thrown value should be exactly the string we threw
-      assert.strictEqual(e, 'boom');
-    }
-  });
-
-  it('supports chaining multiple putBuffer calls', function () {
-    const a = new node_forge.util.ByteBuffer();
-    const b = new node_forge.util.ByteBuffer();
-    const c = new node_forge.util.ByteBuffer();
-
-    b.putBytes('ABC');
-    c.putBytes('123');
-
-    a.putBuffer(b).putBuffer(c);
-    assert.strictEqual(a.bytes(), 'ABC123');
-    assert.strictEqual(b.isEmpty(), true);
-    assert.strictEqual(c.isEmpty(), true);
-  });
+    it('throws when buffer lacks getBytes method', function () {
+          const target = new util.ByteBuffer();
+          const bad = {};
+          assert.throws(() => target.putBuffer(bad), TypeError);
+        });
 });
